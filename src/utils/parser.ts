@@ -1189,13 +1189,22 @@ export class NotationParser {
 		);
 
 		if (existingIndex !== -1) {
-			tags[existingIndex] = normalizedTag;
+			tags[existingIndex] = this.adjustEntityTagValue(tags[existingIndex]!, normalizedTag);
 			return;
 		}
 
 		if (!tags.includes(normalizedTag)) {
 			tags.push(normalizedTag);
 		}
+	}
+
+	private static parseTagKeyValue(tag: string) {
+		const tagRegex = /^(.+?)(?:(?:\s+|(?=[+-]))([+-]?\d+))?$/
+		const match = tagRegex.exec(tag.trim());
+		if (!match) {
+			return {key: undefined, value: undefined}
+		}
+		return {key: match[1], value: match[2]};
 	}
 
 	private static getEntityTagKey(tag: string): string {
@@ -1205,12 +1214,42 @@ export class NotationParser {
 			return trimmedTag.slice(0, colonIndex).trim().toLowerCase();
 		}
 
-		const withoutTrailingValue = trimmedTag.replace(
-			/\s+[-+]?\d+(?:\.\d+)?(?:\s*\/\s*[-+]?\d+(?:\.\d+)?)?$/,
-			""
-		).trim();
+		const parsed = this.parseTagKeyValue(trimmedTag);
+		return (parsed.key || trimmedTag).toLowerCase();
+	}
 
-		return (withoutTrailingValue || trimmedTag).toLowerCase();
+	private static adjustEntityTagValue(existingTag: string, newTag: string): string {
+		const existingParsed = this.parseTagKeyValue(existingTag);
+		const newParsed = this.parseTagKeyValue(newTag);
+
+		if (!existingParsed.key || !newParsed.key || !newParsed.value || existingParsed.key != newParsed.key) {
+			return newTag;
+		}
+
+		const currentValue = (existingParsed.value ? parseInt(existingParsed.value) : 0);
+		let newValue: number | undefined = undefined;
+
+		if (newParsed.value.charAt(0) == '+') {
+			const added = parseInt(newParsed.value.substring(1));
+			if (Number.isInteger(currentValue) && Number.isInteger(added)) {
+				newValue = currentValue + added;
+			}
+		} else if (newParsed.value.charAt(0) == '-') {
+			const subtracted = parseInt(newParsed.value.substring(1));
+			if (Number.isInteger(currentValue) && Number.isInteger(subtracted)) {
+				newValue = currentValue - subtracted;
+			}
+		} else {
+			const value = parseInt(newParsed.value);
+			if (Number.isInteger(value)) {
+				newValue = value;
+			}
+		}
+
+		if (newValue !== undefined) {
+			return `${existingParsed.key} ${newValue}`;
+		}
+		return newTag;
 	}
 
 	/**

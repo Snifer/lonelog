@@ -52,6 +52,34 @@ describe('NotationParser', () => {
 		]);
 	});
 
+	test('updates single PC stat value adjustments', () => {
+		const content = `
+			[PC:Primus|HIT 3|GRIT 5|WILL 4]
+			[PC:Primus|HIT+1]
+			[PC:Primus|GRIT-2]
+			[PC:Primus|WILL 3]
+		`;
+		const result = NotationParser.parse(content);
+		expect(result.pcs.get('Primus')?.tags).toEqual([
+			'HIT 4',
+			'GRIT 3',
+			'WILL 3',
+		]);
+	});
+
+	test('updates multiple PC stat value adjustments', () => {
+		const content = `
+			[PC:Primus|HIT 3|GRIT 5|WILL 4]
+			[PC:Primus|HIT+1|GRIT-2|WILL 3]
+		`;
+		const result = NotationParser.parse(content);
+		expect(result.pcs.get('Primus')?.tags).toEqual([
+			'HIT 4',
+			'GRIT 3',
+			'WILL 3',
+		]);
+	});
+
 	test('parses location tags correctly', () => {
 		const content = '[L:Lighthouse|ruined]';
 		const result = NotationParser.parse(content);
