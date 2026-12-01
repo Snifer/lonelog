@@ -1,6 +1,7 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { App, Component, PluginSettingTab, Setting } from "obsidian";
 import LonelogPlugin from "./main";
 import { t, setLocale } from "./i18n/i18n";
+import type { ParserOptions } from "./utils/parser";
 
 export interface LonelogSettings {
 	// Phase 1 settings
@@ -23,6 +24,8 @@ export interface LonelogSettings {
 	// Template customization
 	actionSequenceTemplate: string;
 	oracleSequenceTemplate: string;
+	sessionHeaderTemplate: string;
+	sceneMarkerTemplate: string;
 
 	// Highlighting settings
 	enableEditorHighlighting: boolean;
@@ -71,6 +74,16 @@ export interface LonelogSettings {
 	tokenFontWeight: string;  // Boldness for tokens
 	blockFontFamily: string; // Font family for the codeblocks
 	blockFontSize: string; // Font size for the codeblocks
+
+	// Advanced / Experimental Obsidian-specific features
+	enableCustomSessionSceneRules: boolean;
+	customSessionPattern: string;
+	customScenePattern: string;
+	parseSceneDates: boolean;
+	enableNpcArchiving: boolean;
+	npcArchiveTags: string;
+	npcArchiveDisplayMode: "collapse" | "hide";
+	isolateCombatFoes: boolean;
 }
 
 export const DEFAULT_SETTINGS: LonelogSettings = {
@@ -90,6 +103,8 @@ export const DEFAULT_SETTINGS: LonelogSettings = {
 
 	actionSequenceTemplate: "@ [action]\nd: [roll] -> [outcome]\n=> [consequence]",
 	oracleSequenceTemplate: "? [question]\n-> [answer]\n=> [consequence]",
+	sessionHeaderTemplate: "## Session {{number}}\n*Date: {{date}} | Duration: {{cursor}} | Scenes: *\n\n**Recap:** \n\n**Goals:** \n\n",
+	sceneMarkerTemplate: "### {{number}} *{{context}}*\n\n",
 
 	// Highlighting toggles
 	enableEditorHighlighting: true,
@@ -138,7 +153,47 @@ export const DEFAULT_SETTINGS: LonelogSettings = {
 	tokenFontWeight: "normal",
 	blockFontFamily: "",
 	blockFontSize: "",
+
+	// Advanced / Experimental defaults (opt-in)
+	enableCustomSessionSceneRules: false,
+	customSessionPattern: "Session",
+	customScenePattern: "Scene",
+	parseSceneDates: false,
+	enableNpcArchiving: false,
+	npcArchiveTags: "dead, archived, retired",
+	npcArchiveDisplayMode: "collapse",
+	isolateCombatFoes: false,
 };
+
+/**
+ * Extract parser-relevant overrides from plugin settings.
+ */
+export function getParserOptions(settings: LonelogSettings): ParserOptions {
+	return {
+		enableCustomSessionSceneRules: settings.enableCustomSessionSceneRules,
+		customSessionPattern: settings.customSessionPattern,
+		customScenePattern: settings.customScenePattern,
+		parseSceneDates: settings.parseSceneDates,
+		enableNpcArchiving: settings.enableNpcArchiving,
+		npcArchiveTags: settings.npcArchiveTags,
+	};
+}
+
+/**
+ * Subscribe an Obsidian Component (e.g., an ItemView) to settings-changed events
+ * with automatic cleanup on unload.
+ */
+export function subscribeToSettingsChange(
+	component: Component,
+	plugin: LonelogPlugin | undefined,
+	onChange: () => void
+): void {
+	if (!plugin?.api) return;
+	const ref = plugin.api.events.on("settings-changed", () => {
+		onChange();
+	});
+	component.register(() => plugin.api.events.offref(ref));
+}
 
 /** Sets Lonelog CSS custom properties on document.body */
 export function applyHighlightColors(settings: LonelogSettings): void {
@@ -239,7 +294,7 @@ interface ColorDef {
 	desc: string;
 }
 
-type SettingsSectionKey = "interface" | "notation" | "templates" | "colors" | "dice" | "addons" | "about";
+type SettingsSectionKey = "interface" | "notation" | "templates" | "colors" | "dice" | "addons" | "advanced" | "about";
 
 function getColorDefs(): ColorDef[] {
 	return [
@@ -304,6 +359,7 @@ export class LonelogSettingTab extends PluginSettingTab {
 			{ key: "colors", label: t("settings.nav-colors") },
 			{ key: "dice", label: t("settings.nav-dice") },
 			{ key: "addons", label: t("settings.nav-addons") },
+			{ key: "advanced", label: t("settings.nav-advanced") },
 			{ key: "about", label: t("settings.nav-about") },
 		];
 
@@ -316,13 +372,13 @@ export class LonelogSettingTab extends PluginSettingTab {
 				text: section.label,
 			});
 
-				button.addEventListener("click", () => {
-					if (this.activeSection === section.key) return;
-					this.activeSection = section.key;
-					this.render();
-				});
-			}
+			button.addEventListener("click", () => {
+				if (this.activeSection === section.key) return;
+				this.activeSection = section.key;
+				this.render();
+			});
 		}
+	}
 
 	private renderPanel(containerEl: HTMLElement): void {
 		containerEl.empty();
@@ -348,6 +404,9 @@ export class LonelogSettingTab extends PluginSettingTab {
 			case "addons":
 				this.renderAddonsPanel(containerEl);
 				break;
+			case "advanced":
+				this.renderAdvancedPanel(containerEl);
+				break;
 			case "about":
 				this.renderAboutPanel(containerEl);
 				break;
@@ -362,6 +421,7 @@ export class LonelogSettingTab extends PluginSettingTab {
 			colors: t("settings.nav-colors"),
 			dice: t("settings.nav-dice"),
 			addons: t("settings.nav-addons"),
+			advanced: t("settings.nav-advanced"),
 			about: t("settings.nav-about"),
 		};
 		return titles[section];
@@ -374,11 +434,35 @@ export class LonelogSettingTab extends PluginSettingTab {
 		return sectionEl;
 	}
 
-	private addAddonBadge(setting: Setting, enabled: boolean): void {
-		setting.nameEl.createSpan({
-			cls: enabled ? "lonelog-addon-badge is-active" : "lonelog-addon-badge",
-			text: enabled ? t("settings.status-active") : t("settings.status-inactive"),
+	private addStatusBadge(setting: Setting, label: string, active: boolean): HTMLSpanElement {
+		return setting.nameEl.createSpan({
+			cls: active ? "lonelog-addon-badge is-active" : "lonelog-addon-badge",
+			text: label,
 		});
+	}
+
+	private addAddonBadge(setting: Setting, enabled: boolean): void {
+		this.addStatusBadge(
+			setting,
+			enabled ? t("settings.status-active") : t("settings.status-inactive"),
+			enabled
+		);
+	}
+
+	private addExperimentalBadge(setting: Setting, enabled: boolean): HTMLSpanElement {
+		return this.addStatusBadge(
+			setting,
+			enabled ? t("settings.status-active") : t("settings.status-experimental"),
+			enabled
+		);
+	}
+
+	private normalizeTokenList(value: string, fallback: string): string {
+		const tokens = value
+			.split(",")
+			.map((token) => token.trim())
+			.filter((token) => token.length > 0);
+		return tokens.length > 0 ? tokens.join(", ") : fallback;
 	}
 
 	private renderInterfacePanel(containerEl: HTMLElement): void {
@@ -391,36 +475,36 @@ export class LonelogSettingTab extends PluginSettingTab {
 				dropdown
 					.addOption("en", "English")
 					.addOption("es", "Español")
+					.addOption("fr", "Français")
 					.setValue(this.plugin.settings.locale)
-						.onChange(async (value) => {
-							this.plugin.settings.locale = value;
-							setLocale(value);
-							await this.plugin.saveSettings();
-							this.render();
-						})
-				);
+					.onChange(async (value) => {
+						this.plugin.settings.locale = value;
+						setLocale(value);
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
 
 		new Setting(languageSection)
 			.setName(t("settings.default-view"))
 			.setDesc(t("settings.default-view-desc"))
-			.addDropdown((dropdown) =>
-				{
-					dropdown
-						.addOption("", t("settings.none"))
-						.addOption("lonelog-dashboard", t("views.dashboard-title"))
-						.addOption("lonelog-progress-view", t("views.progress-title"))
-						.addOption("lonelog-thread-view", t("views.thread-title"))
-						.addOption("lonelog-scene-nav", t("views.scene-title"))
-						.addOption("lonelog-combat-view", t("views.combat-tracker-title"))
-						.addOption("lonelog-partylog-dashboard", t("views.partylog-dashboard-title"));
+			.addDropdown((dropdown) => {
+				dropdown
+					.addOption("", t("settings.none"))
+					.addOption("lonelog-dashboard", t("views.dashboard-title"))
+					.addOption("lonelog-progress-view", t("views.progress-title"))
+					.addOption("lonelog-thread-view", t("views.thread-title"))
+					.addOption("lonelog-scene-nav", t("views.scene-title"))
+					.addOption("lonelog-combat-view", t("views.combat-tracker-title"))
+					.addOption("lonelog-partylog-dashboard", t("views.partylog-dashboard-title"));
 
-					dropdown
-						.setValue(this.plugin.settings.defaultRibbonView)
-						.onChange(async (value) => {
-							this.plugin.settings.defaultRibbonView = value;
-							await this.plugin.saveSettings();
-						});
-				}
+				dropdown
+					.setValue(this.plugin.settings.defaultRibbonView)
+					.onChange(async (value) => {
+						this.plugin.settings.defaultRibbonView = value;
+						await this.plugin.saveSettings();
+					});
+			}
 			);
 
 		const editorSection = this.renderSubsection(containerEl, t("settings.subsection-syntax-editor"));
@@ -565,6 +649,58 @@ export class LonelogSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						this.plugin.settings.promptForSceneContext = value;
 						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(scenesSection)
+			.setName(t("settings.session-template"))
+			.setDesc(t("settings.session-template-desc"))
+			.addTextArea((text) => {
+				text
+					.setPlaceholder(DEFAULT_SETTINGS.sessionHeaderTemplate)
+					.setValue(this.plugin.settings.sessionHeaderTemplate)
+					.onChange(async (value) => {
+						this.plugin.settings.sessionHeaderTemplate =
+							value.trim().length > 0 ? value : DEFAULT_SETTINGS.sessionHeaderTemplate;
+						await this.plugin.saveSettings();
+					});
+				text.inputEl.rows = 5;
+				text.inputEl.addClass("lonelog-template-textarea");
+			})
+			.addButton((btn) =>
+				btn
+					.setIcon("rotate-ccw")
+					.setTooltip(t("settings.reset-default"))
+					.onClick(async () => {
+						this.plugin.settings.sessionHeaderTemplate = DEFAULT_SETTINGS.sessionHeaderTemplate;
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
+
+		new Setting(scenesSection)
+			.setName(t("settings.scene-template"))
+			.setDesc(t("settings.scene-template-desc"))
+			.addTextArea((text) => {
+				text
+					.setPlaceholder(DEFAULT_SETTINGS.sceneMarkerTemplate)
+					.setValue(this.plugin.settings.sceneMarkerTemplate)
+					.onChange(async (value) => {
+						this.plugin.settings.sceneMarkerTemplate =
+							value.trim().length > 0 ? value : DEFAULT_SETTINGS.sceneMarkerTemplate;
+						await this.plugin.saveSettings();
+					});
+				text.inputEl.rows = 3;
+				text.inputEl.addClass("lonelog-template-textarea");
+			})
+			.addButton((btn) =>
+				btn
+					.setIcon("rotate-ccw")
+					.setTooltip(t("settings.reset-default"))
+					.onClick(async () => {
+						this.plugin.settings.sceneMarkerTemplate = DEFAULT_SETTINGS.sceneMarkerTemplate;
+						await this.plugin.saveSettings();
+						this.render();
 					})
 			);
 
@@ -785,12 +921,12 @@ export class LonelogSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle
 					.setValue(this.plugin.settings.enableCombatAddon)
-						.onChange(async (value) => {
-							this.plugin.settings.enableCombatAddon = value;
-							await this.plugin.saveSettings();
-							this.render();
-						})
-				);
+					.onChange(async (value) => {
+						this.plugin.settings.enableCombatAddon = value;
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
 		this.addAddonBadge(combatSetting, this.plugin.settings.enableCombatAddon);
 
 		const dungeonSetting = new Setting(combatSection)
@@ -799,12 +935,12 @@ export class LonelogSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle
 					.setValue(this.plugin.settings.enableDungeonAddon)
-						.onChange(async (value) => {
-							this.plugin.settings.enableDungeonAddon = value;
-							await this.plugin.saveSettings();
-							this.render();
-						})
-				);
+					.onChange(async (value) => {
+						this.plugin.settings.enableDungeonAddon = value;
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
 		this.addAddonBadge(dungeonSetting, this.plugin.settings.enableDungeonAddon);
 
 		const resourceSection = this.renderSubsection(containerEl, t("settings.subsection-resources-inventory"));
@@ -814,12 +950,12 @@ export class LonelogSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle
 					.setValue(this.plugin.settings.enableResourceAddon)
-						.onChange(async (value) => {
-							this.plugin.settings.enableResourceAddon = value;
-							await this.plugin.saveSettings();
-							this.render();
-						})
-				);
+					.onChange(async (value) => {
+						this.plugin.settings.enableResourceAddon = value;
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
 		this.addAddonBadge(resourcesSetting, this.plugin.settings.enableResourceAddon);
 
 		const cardsSection = this.renderSubsection(containerEl, t("settings.subsection-cards-advanced-dice"));
@@ -829,12 +965,12 @@ export class LonelogSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle
 					.setValue(this.plugin.settings.enableCardAddon)
-						.onChange(async (value) => {
-							this.plugin.settings.enableCardAddon = value;
-							await this.plugin.saveSettings();
-							this.render();
-						})
-				);
+					.onChange(async (value) => {
+						this.plugin.settings.enableCardAddon = value;
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
 		this.addAddonBadge(cardSetting, this.plugin.settings.enableCardAddon);
 
 		const diceNotationSetting = new Setting(cardsSection)
@@ -843,13 +979,169 @@ export class LonelogSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle
 					.setValue(this.plugin.settings.enableDiceNotationAddon)
+					.onChange(async (value) => {
+						this.plugin.settings.enableDiceNotationAddon = value;
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
+		this.addAddonBadge(diceNotationSetting, this.plugin.settings.enableDiceNotationAddon);
+	}
+
+	private renderAdvancedPanel(containerEl: HTMLElement): void {
+		const noticeEl = containerEl.createDiv({ cls: "lonelog-advanced-notice" });
+		const noticeHeader = noticeEl.createDiv({ cls: "lonelog-advanced-notice-header" });
+		noticeHeader.createSpan({
+			cls: "lonelog-advanced-notice-badge",
+			text: t("settings.status-experimental"),
+		});
+		noticeHeader.createSpan({
+			cls: "lonelog-advanced-notice-title",
+			text: t("settings.advanced-warning-title"),
+		});
+		noticeEl.createEl("p", {
+			cls: "lonelog-advanced-notice-desc",
+			text: t("settings.advanced-warning-desc"),
+		});
+
+		const detailsEl = noticeEl.createEl("details", { cls: "lonelog-advanced-details" });
+		detailsEl.createEl("summary", { text: t("settings.advanced-changes-summary") });
+		const changesList = detailsEl.createEl("ul", { cls: "lonelog-advanced-changes-list" });
+		changesList.createEl("li", { text: t("settings.advanced-change-parsing") });
+		changesList.createEl("li", { text: t("settings.advanced-change-npc") });
+		changesList.createEl("li", { text: t("settings.advanced-change-combat") });
+
+		const parsingSection = this.renderSubsection(containerEl, t("settings.subsection-advanced-parsing"));
+		const customRulesSetting = new Setting(parsingSection)
+			.setName(t("settings.advanced-custom-session-scene"))
+			.setDesc(t("settings.advanced-custom-session-scene-desc"))
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.enableCustomSessionSceneRules)
+					.onChange(async (value) => {
+						this.plugin.settings.enableCustomSessionSceneRules = value;
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
+		this.addExperimentalBadge(customRulesSetting, this.plugin.settings.enableCustomSessionSceneRules);
+
+		if (this.plugin.settings.enableCustomSessionSceneRules) {
+			new Setting(parsingSection)
+				.setName(t("settings.advanced-session-pattern"))
+				.setDesc(t("settings.advanced-session-pattern-desc"))
+				.addText((text) =>
+					text
+						.setPlaceholder(DEFAULT_SETTINGS.customSessionPattern)
+						.setValue(this.plugin.settings.customSessionPattern)
 						.onChange(async (value) => {
-							this.plugin.settings.enableDiceNotationAddon = value;
+							this.plugin.settings.customSessionPattern = this.normalizeTokenList(
+								value,
+								DEFAULT_SETTINGS.customSessionPattern
+							);
 							await this.plugin.saveSettings();
-							this.render();
 						})
 				);
-		this.addAddonBadge(diceNotationSetting, this.plugin.settings.enableDiceNotationAddon);
+
+			new Setting(parsingSection)
+				.setName(t("settings.advanced-scene-pattern"))
+				.setDesc(t("settings.advanced-scene-pattern-desc"))
+				.addText((text) =>
+					text
+						.setPlaceholder(DEFAULT_SETTINGS.customScenePattern)
+						.setValue(this.plugin.settings.customScenePattern)
+						.onChange(async (value) => {
+							this.plugin.settings.customScenePattern = this.normalizeTokenList(
+								value,
+								DEFAULT_SETTINGS.customScenePattern
+							);
+							await this.plugin.saveSettings();
+						})
+				);
+
+			new Setting(parsingSection)
+				.setName(t("settings.advanced-parse-scene-dates"))
+				.setDesc(t("settings.advanced-parse-scene-dates-desc"))
+				.addToggle((toggle) =>
+					toggle
+						.setValue(this.plugin.settings.parseSceneDates)
+						.onChange(async (value) => {
+							this.plugin.settings.parseSceneDates = value;
+							await this.plugin.saveSettings();
+						})
+				);
+		}
+
+		const npcSection = this.renderSubsection(containerEl, t("settings.subsection-advanced-entities"));
+		const npcArchiveSetting = new Setting(npcSection)
+			.setName(t("settings.advanced-npc-archiving"))
+			.setDesc(t("settings.advanced-npc-archiving-desc"))
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.enableNpcArchiving)
+					.onChange(async (value) => {
+						this.plugin.settings.enableNpcArchiving = value;
+						await this.plugin.saveSettings();
+						this.render();
+					})
+			);
+		this.addExperimentalBadge(npcArchiveSetting, this.plugin.settings.enableNpcArchiving);
+
+		if (this.plugin.settings.enableNpcArchiving) {
+			new Setting(npcSection)
+				.setName(t("settings.advanced-npc-archive-tags"))
+				.setDesc(t("settings.advanced-npc-archive-tags-desc"))
+				.addText((text) =>
+					text
+						.setPlaceholder(DEFAULT_SETTINGS.npcArchiveTags)
+						.setValue(this.plugin.settings.npcArchiveTags)
+						.onChange(async (value) => {
+							this.plugin.settings.npcArchiveTags = this.normalizeTokenList(
+								value,
+								DEFAULT_SETTINGS.npcArchiveTags
+							);
+							await this.plugin.saveSettings();
+						})
+				);
+
+			new Setting(npcSection)
+				.setName(t("settings.advanced-npc-archive-mode"))
+				.setDesc(t("settings.advanced-npc-archive-mode-desc"))
+				.addDropdown((dropdown) =>
+					dropdown
+						.addOption("collapse", t("settings.advanced-npc-archive-mode-collapse"))
+						.addOption("hide", t("settings.advanced-npc-archive-mode-hide"))
+						.setValue(this.plugin.settings.npcArchiveDisplayMode)
+						.onChange(async (value) => {
+							this.plugin.settings.npcArchiveDisplayMode = value === "hide" ? "hide" : "collapse";
+							await this.plugin.saveSettings();
+						})
+				);
+		}
+
+		const combatSection = this.renderSubsection(containerEl, t("settings.subsection-advanced-combat"));
+		let combatBadgeEl: HTMLSpanElement | null = null;
+		const combatIsolateSetting = new Setting(combatSection)
+			.setName(t("settings.advanced-isolate-combat-foes"))
+			.setDesc(t("settings.advanced-isolate-combat-foes-desc"))
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.isolateCombatFoes)
+					.onChange(async (value) => {
+						this.plugin.settings.isolateCombatFoes = value;
+						await this.plugin.saveSettings();
+						if (combatBadgeEl) {
+							combatBadgeEl.toggleClass("is-active", value);
+							combatBadgeEl.setText(
+								value ? t("settings.status-active") : t("settings.status-experimental")
+							);
+						}
+					})
+			);
+		combatBadgeEl = this.addExperimentalBadge(
+			combatIsolateSetting,
+			this.plugin.settings.isolateCombatFoes
+		);
 	}
 
 	private renderAboutPanel(containerEl: HTMLElement): void {

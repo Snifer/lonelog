@@ -1,12 +1,18 @@
 import { ItemView, WorkspaceLeaf, TFile } from "obsidian";
 import { NotationParser, ParsedCombatEncounter, ParsedCombatant } from "../utils/parser";
 import { t } from "../i18n/i18n";
+import { getParserOptions, subscribeToSettingsChange } from "../settings";
+import type LonelogPlugin from "../main";
 
 export const COMBAT_VIEW_TYPE = "lonelog-combat-view";
 
 export class CombatTrackerView extends ItemView {
-	constructor(leaf: WorkspaceLeaf) {
+	private plugin?: LonelogPlugin;
+	private lastRefreshId: number = 0;
+
+	constructor(leaf: WorkspaceLeaf, plugin?: LonelogPlugin) {
 		super(leaf);
+		this.plugin = plugin;
 	}
 
 	getViewType(): string {
@@ -27,16 +33,18 @@ export class CombatTrackerView extends ItemView {
 			this.app.workspace.on("active-leaf-change", () => this.update())
 		);
 		this.registerEvent(this.app.vault.on("modify", () => this.update()));
+		subscribeToSettingsChange(this, this.plugin, () => this.update());
 
 		this.update();
 	}
 
 	private update() {
+		const refreshId = ++this.lastRefreshId;
 		const activeFile = this.app.workspace.getActiveFile();
 		const container = this.contentEl;
-		container.empty();
 
 		if (!activeFile || activeFile.extension !== "md") {
+			container.empty();
 			container.createDiv({
 				text: t("views.no-active-file"),
 				cls: "lonelog-empty-state",
@@ -46,8 +54,12 @@ export class CombatTrackerView extends ItemView {
 
 		// Use the vault to read file content since it might not be the active leaf's editor
 		void this.app.vault.read(activeFile).then((content) => {
-			const elements = NotationParser.parse(content);
-			
+			if (refreshId !== this.lastRefreshId) return;
+			this.contentEl.empty();
+
+			const options = this.plugin ? getParserOptions(this.plugin.settings) : undefined;
+			const elements = NotationParser.parse(content, options);
+
 			if (elements.combat.length === 0) {
 				this.contentEl.createDiv({
 					text: t("views.no-combat-encounters"),
@@ -77,19 +89,19 @@ export class CombatTrackerView extends ItemView {
 		const header = combatContainer.createDiv({
 			cls: "lonelog-combat-header",
 		});
-		
+
 		const titleRow = header.createDiv({ cls: "lonelog-combat-title-row" });
 		titleRow.createEl("h4", { text: t("views.active-combat") });
-		
+
 		if (encounter.isClosed) {
-			titleRow.createSpan({ 
-				text: t("views.combat-finished"), 
-				cls: "lonelog-combat-status-finished" 
+			titleRow.createSpan({
+				text: t("views.combat-finished"),
+				cls: "lonelog-combat-status-finished"
 			});
 		}
 
 		const roundInfo = header.createDiv({ cls: "lonelog-combat-round-info" });
-		roundInfo.createSpan({ 
+		roundInfo.createSpan({
 			text: `${t("views.round")} ${encounter.currentRound}`,
 			cls: "lonelog-round-badge"
 		});
@@ -125,8 +137,8 @@ export class CombatTrackerView extends ItemView {
 		const listContainer = section.createDiv({ cls: "lonelog-combatant-list" });
 
 		list.forEach(c => {
-			const item = listContainer.createDiv({ 
-				cls: `lonelog-combatant-card lonelog-combatant-${c.type}` 
+			const item = listContainer.createDiv({
+				cls: `lonelog-combatant-card lonelog-combatant-${c.type}`
 			});
 
 			const nameRow = item.createDiv({ cls: "lonelog-combatant-name-row" });
@@ -134,7 +146,7 @@ export class CombatTrackerView extends ItemView {
 				text: c.name,
 				cls: "lonelog-combatant-name"
 			});
-			
+
 			nameBtn.onClickEvent(() => {
 				void this.jumpToLine(file, c.line);
 			});

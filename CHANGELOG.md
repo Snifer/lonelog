@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.6.6]
+
+### Add
+
+- **Advanced (Experimental) Settings Tab**: Added an opt-in **Advanced** section with an explicit experimental notice and summary of Obsidian-specific extensions outside core Lonelog notation:
+  - **Custom session & scene rules**: Configure custom keywords and hashtags (e.g., `Session, Sesión, #session` and `Scene, Escena, #scene`), inline/metadata session dates, and optional `YYYY-MM-DD` date extraction on scene headers across the parser, syntax tokenizer, Dashboard, Scene Navigator, and Partylog views.
+  - **NPC archiving by status tag**: Mark NPCs as dead/archived/retired via configurable status tags (`dead`, `archived`, `retired` by default), collapse or hide them across Dashboard, Thread Browser, and Partylog views, and exclude archived NPCs from `[N:` / `[#N:` autocomplete suggestions.
+  - **Combat foe isolation**: Scope `[F:...]` autocomplete suggestions to the active `[COMBAT]` block around the cursor so foes from closed encounters do not leak stale stats.
+- **Customizable Session & Scene Templates**: Added `Session header template` and `Scene marker template` settings in the Templates tab with reset-to-default buttons and `{{number}}`, `{{date}}`, `{{context}}`, and `{{cursor}}` placeholders.
+
+### Bug Fixes & Enhancements
+
+- Fix scene parser ignoring lowercase flashback suffixes such as `### S1a`.
+- Add French (`fr`) to the interface language selector in settings (`en`, `es`, `fr`).
+- Pass `ParserOptions` and live `settings-changed` refresh hooks to autocomplete and all sidebar views (`CombatTrackerView`, `SceneNavigatorView`, `ThreadBrowserView`, `ProgressTrackerView`, `DungeonStatusView`, `ResourceStatusView`, `DashboardView`, and `PartylogDashboardView`).
+
 ## [1.6.5]
 
 ### Add

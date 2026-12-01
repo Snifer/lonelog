@@ -10,7 +10,7 @@ import { DiceRoller } from "./dice-roller";
 import { CardRoller } from "./card-roller";
 import { TableResolver } from "./table-resolver";
 import { RollManager } from "./roll-manager";
-import { LonelogSettings } from "../settings";
+import { LonelogSettings, getParserOptions } from "../settings";
 
 function asString(value: unknown): string {
 	return typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : "";
@@ -198,7 +198,7 @@ export const lonelogBlockProcessor = (app: App, settings: LonelogSettings) => (
 		lines.pop();
 	}
 
-	const tokenLines = tokenizeLines(lines);
+	const tokenLines = tokenizeLines(lines, getParserOptions(settings));
 
 	lines.forEach((rawLine, index) => {
 		// In a code block, line 0 is the fence, so first content line is offset 1

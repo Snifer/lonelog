@@ -5,6 +5,8 @@
 
 import { ItemView, TFile, WorkspaceLeaf } from "obsidian";
 import { NotationParser, ParsedSession, ParsedScene } from "../utils/parser";
+import { getParserOptions, subscribeToSettingsChange } from "../settings";
+import type LonelogPlugin from "../main";
 
 export const SCENE_NAV_TYPE = "lonelog-scene-nav";
 
@@ -12,9 +14,11 @@ export class SceneNavigatorView extends ItemView {
 	private sessions: ParsedSession[] = [];
 	private currentFile: TFile | null = null;
 	private lastRefreshId: number = 0;
+	private plugin?: LonelogPlugin;
 
-	constructor(leaf: WorkspaceLeaf) {
+	constructor(leaf: WorkspaceLeaf, plugin?: LonelogPlugin) {
 		super(leaf);
+		this.plugin = plugin;
 	}
 
 	getViewType(): string {
@@ -49,6 +53,10 @@ export class SceneNavigatorView extends ItemView {
 			})
 		);
 
+		subscribeToSettingsChange(this, this.plugin, () => {
+			void this.refresh();
+		});
+
 		void this.refresh();
 		return Promise.resolve();
 	}
@@ -76,7 +84,8 @@ export class SceneNavigatorView extends ItemView {
 		// If a new refresh has started, don't proceed with this one
 		if (refreshId !== this.lastRefreshId) return;
 
-		const parsed = NotationParser.parse(content);
+		const options = this.plugin ? getParserOptions(this.plugin.settings) : undefined;
+		const parsed = NotationParser.parse(content, options);
 		this.sessions = parsed.sessions;
 
 		// Render header
@@ -126,7 +135,13 @@ export class SceneNavigatorView extends ItemView {
 		const sessionTitle = sessionBtn.createSpan({
 			cls: "lonelog-scene-session-title",
 		});
-		sessionTitle.createEl("strong", { text: `Session ${session.number}` });
+		const sessionLabel =
+			this.plugin?.settings.enableCustomSessionSceneRules &&
+			session.title &&
+			session.title !== session.date
+				? session.title
+				: `Session ${session.number}`;
+		sessionTitle.createEl("strong", { text: sessionLabel });
 
 		if (session.date) {
 			sessionTitle.createSpan({
@@ -180,6 +195,13 @@ export class SceneNavigatorView extends ItemView {
 			text: scene.context,
 			cls: "lonelog-scene-context",
 		});
+
+		if (scene.date) {
+			sceneBtn.createSpan({
+				text: ` • ${scene.date}`,
+				cls: "lonelog-scene-date",
+			});
+		}
 
 		sceneBtn.addEventListener("click", () => {
 			this.jumpToLine(scene.line);

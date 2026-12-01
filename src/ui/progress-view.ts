@@ -5,6 +5,8 @@
 
 import { ItemView, TFile, WorkspaceLeaf } from "obsidian";
 import { NotationParser, ParsedProgress } from "../utils/parser";
+import { getParserOptions, subscribeToSettingsChange } from "../settings";
+import type LonelogPlugin from "../main";
 
 export const PROGRESS_VIEW_TYPE = "lonelog-progress-view";
 
@@ -12,9 +14,11 @@ export class ProgressTrackerView extends ItemView {
 	private progressElements: ParsedProgress[] = [];
 	private currentFile: TFile | null = null;
 	private lastRefreshId: number = 0;
+	private plugin?: LonelogPlugin;
 
-	constructor(leaf: WorkspaceLeaf) {
+	constructor(leaf: WorkspaceLeaf, plugin?: LonelogPlugin) {
 		super(leaf);
+		this.plugin = plugin;
 	}
 
 	getViewType(): string {
@@ -49,6 +53,10 @@ export class ProgressTrackerView extends ItemView {
 			})
 		);
 
+		subscribeToSettingsChange(this, this.plugin, () => {
+			void this.refresh();
+		});
+
 		void this.refresh();
 		return Promise.resolve();
 	}
@@ -76,7 +84,8 @@ export class ProgressTrackerView extends ItemView {
 		// If a new refresh has started, don't proceed with this one
 		if (refreshId !== this.lastRefreshId) return;
 
-		const parsed = NotationParser.parse(content);
+		const options = this.plugin ? getParserOptions(this.plugin.settings) : undefined;
+		const parsed = NotationParser.parse(content, options);
 		this.progressElements = parsed.progress;
 
 		// Render header

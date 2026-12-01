@@ -4,9 +4,10 @@
  */
 
 import { ItemView, TFile, WorkspaceLeaf, debounce } from "obsidian";
-import { NotationParser, ParsedElements } from "../utils/parser";
+import { NotationParser, ParsedElements, ParsedEntity, partitionArchivedEntities } from "../utils/parser";
 import { t } from "../i18n/i18n";
 import LonelogPlugin from "../main";
+import { getParserOptions, subscribeToSettingsChange } from "../settings";
 
 export const DASHBOARD_VIEW_TYPE = "lonelog-dashboard";
 
@@ -55,6 +56,10 @@ export class DashboardView extends ItemView {
 			})
 		);
 
+		subscribeToSettingsChange(this, this.plugin, () => {
+			this.debouncedRefresh();
+		});
+
 		this.debouncedRefresh();
 		return Promise.resolve();
 	}
@@ -74,7 +79,7 @@ export class DashboardView extends ItemView {
 
 		this.currentFile = activeFile;
 		const content = await this.app.vault.read(activeFile);
-		this.elements = NotationParser.parse(content);
+		this.elements = NotationParser.parse(content, getParserOptions(this.plugin.settings));
 
 		// --- HEADER ---
 		this.renderHeader(container, activeFile.basename);
@@ -110,10 +115,13 @@ export class DashboardView extends ItemView {
 		const stats = header.createDiv({ cls: "ll-header-stats" });
 		
 		const totalScenes = this.elements?.sessions.reduce((acc, s) => acc + s.scenes.length, 0) || 0;
+		const activeNpcCount = this.elements
+			? partitionArchivedEntities(this.elements.npcs).active.length
+			: 0;
 		
 		this.createStatCard(stats, "Sessions", (this.elements?.sessions.length || 0).toString());
 		this.createStatCard(stats, "Scenes", totalScenes.toString());
-		this.createStatCard(stats, "NPCs", (this.elements?.npcs.size || 0).toString());
+		this.createStatCard(stats, "NPCs", activeNpcCount.toString());
 		this.createStatCard(stats, "Threads", (this.elements?.threads.size || 0).toString());
 		this.createStatCard(stats, "Rooms", (this.elements?.rooms.size || 0).toString());
 	}
@@ -138,8 +146,14 @@ export class DashboardView extends ItemView {
 		this.elements.sessions.slice().reverse().forEach(session => {
 			const sessionEl = timeline.createDiv({ cls: "ll-timeline-session" });
 			const sHeader = sessionEl.createDiv({ cls: "ll-timeline-session-header" });
+			const sessionLabel =
+				this.plugin.settings.enableCustomSessionSceneRules &&
+				session.title &&
+				session.title !== session.date
+					? session.title
+					: `Session ${session.number}`;
 			
-			sHeader.createSpan({ text: `Session ${session.number}`, cls: "ll-session-num" });
+			sHeader.createSpan({ text: sessionLabel, cls: "ll-session-num" });
 			if (session.date) sHeader.createSpan({ text: session.date, cls: "ll-session-date" });
 			
 			sHeader.addEventListener("click", () => this.jumpToLine(session.line));
@@ -149,6 +163,9 @@ export class DashboardView extends ItemView {
 				const sceneEl = scenesList.createDiv({ cls: "ll-timeline-scene-item" });
 				sceneEl.createSpan({ text: scene.number, cls: "ll-scene-num-badge" });
 				sceneEl.createSpan({ text: scene.context, cls: "ll-scene-context-text" });
+				if (scene.date) {
+					sceneEl.createSpan({ text: scene.date, cls: "ll-scene-date" });
+				}
 				
 				sceneEl.addEventListener("click", () => this.jumpToLine(scene.line));
 			});
@@ -292,17 +309,44 @@ export class DashboardView extends ItemView {
 
 		// NPCs
 		if (this.elements?.npcs.size) {
-			const sub = tabs.createDiv({ cls: "ll-entity-group" });
-			sub.createEl("h3", { text: t("views.npcs") });
-			const list = sub.createDiv({ cls: "ll-entity-gallery" });
-			this.elements.npcs.forEach(npc => {
-				const item = list.createDiv({ cls: "ll-entity-card" });
-				item.createDiv({ text: npc.name, cls: "ll-entity-name-bold" });
-				const tags = item.createDiv({ cls: "ll-entity-tags" });
-				npc.tags.forEach(tag => tags.createSpan({ text: tag, cls: "ll-tag-badge" }));
-				item.addEventListener("click", () => this.jumpToLine(npc.lastMention));
-			});
+			const { active, archived } = partitionArchivedEntities(this.elements.npcs);
+			const hideArchived =
+				this.plugin.settings.enableNpcArchiving &&
+				this.plugin.settings.npcArchiveDisplayMode === "hide";
+			const showArchived = archived.length > 0 && !hideArchived;
+
+			if (active.length > 0 || showArchived) {
+				const sub = tabs.createDiv({ cls: "ll-entity-group" });
+				sub.createEl("h3", { text: t("views.npcs") });
+
+				if (active.length > 0) {
+					const list = sub.createDiv({ cls: "ll-entity-gallery" });
+					active.forEach((npc) => this.renderNPCCard(list, npc));
+				} else {
+					sub.createDiv({ text: t("views.no-active-npcs"), cls: "ll-empty-hint" });
+				}
+
+				if (showArchived) {
+					const details = sub.createEl("details", { cls: "ll-archived-details" });
+					details.createEl("summary", {
+						text: `${t("views.archived-npcs")} (${archived.length})`,
+						cls: "ll-archived-summary",
+					});
+					const archivedList = details.createDiv({ cls: "ll-entity-gallery" });
+					archived.forEach((npc) => this.renderNPCCard(archivedList, npc, true));
+				}
+			}
 		}
+	}
+
+	private renderNPCCard(container: HTMLElement, npc: ParsedEntity, isArchived = false): void {
+		const item = container.createDiv({
+			cls: isArchived ? "ll-entity-card is-archived" : "ll-entity-card",
+		});
+		item.createDiv({ text: npc.name, cls: "ll-entity-name-bold" });
+		const tags = item.createDiv({ cls: "ll-entity-tags" });
+		npc.tags.forEach((tag) => tags.createSpan({ text: tag, cls: "ll-tag-badge" }));
+		item.addEventListener("click", () => this.jumpToLine(npc.lastMention));
 	}
 
 

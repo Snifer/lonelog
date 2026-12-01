@@ -4,12 +4,43 @@
  */
 
 
-export interface ParsedEntity{
+/**
+ * Optional parser behavior overrides driven by user settings.
+ */
+export interface ParserOptions {
+	enableCustomSessionSceneRules?: boolean;
+	customSessionPattern?: string;
+	customScenePattern?: string;
+	parseSceneDates?: boolean;
+	enableNpcArchiving?: boolean;
+	npcArchiveTags?: string;
+}
+
+export interface ParsedEntity {
 	name: string;
 	tags: string[];
 	mentions: number[];
 	firstMention: number;
 	lastMention: number;
+	archived?: boolean;
+}
+
+/**
+ * Partition an entity map into active and archived arrays while preserving insertion order.
+ */
+export function partitionArchivedEntities(
+	entities: Map<string, ParsedEntity>
+): { active: ParsedEntity[]; archived: ParsedEntity[] } {
+	const active: ParsedEntity[] = [];
+	const archived: ParsedEntity[] = [];
+	entities.forEach((entity) => {
+		if (entity.archived) {
+			archived.push(entity);
+		} else {
+			active.push(entity);
+		}
+	});
+	return { active, archived };
 }
 
 export interface ParsedThread {
@@ -42,6 +73,252 @@ export interface ParsedScene {
 	number: string;
 	context: string;
 	line: number;
+	date?: string;
+}
+
+export interface ParsedSessionHeader {
+	number?: number;
+	title: string;
+	date?: string;
+}
+
+export interface ParsedSceneHeader {
+	number?: string;
+	context: string;
+	date?: string;
+}
+
+const ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/;
+const STANDARD_SCENE_ID_SOURCE = "(?:T\\d+-S\\d+(?:\\.\\d+|[a-z]+)?|S\\d+(?:\\.\\d+|[a-z]+)?|[A-Z\\d][A-Z\\d.-]*)";
+
+function escapeRegExp(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function splitMarkerTokens(raw: string | undefined, fallback: string): { keywords: string[]; hashtags: string[] } {
+	const parsed = (raw ?? "")
+		.split(",")
+		.map((token) => token.trim())
+		.filter((token) => token.length > 0);
+	const tokens = parsed.length > 0 ? parsed : [fallback];
+	const keywords: string[] = [];
+	const hashtags: string[] = [];
+
+	for (const token of tokens) {
+		if (token.startsWith("#")) {
+			hashtags.push(token);
+		} else {
+			keywords.push(token);
+		}
+	}
+
+	return { keywords, hashtags };
+}
+
+function stripDateFromText(text: string): { cleaned: string; date?: string } {
+	const dateMatch = text.match(ISO_DATE_RE);
+	if (!dateMatch || !dateMatch[1]) {
+		return { cleaned: text.trim() };
+	}
+
+	const date = dateMatch[1];
+	const cleaned = text
+		.replace(new RegExp(`\\(\\s*${escapeRegExp(date)}\\s*\\)`, "g"), " ")
+		.replace(new RegExp(`\\b${escapeRegExp(date)}\\b`, "g"), " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	return { cleaned, date };
+}
+
+function extractSceneContextAndDate(
+	rawRemainder: string,
+	parseSceneDates: boolean
+): { context: string; date?: string } {
+	let working = rawRemainder.trim();
+	let date: string | undefined;
+
+	if (parseSceneDates) {
+		const stripped = stripDateFromText(working);
+		working = stripped.cleaned;
+		date = stripped.date;
+	}
+
+	const italicMatch = working.match(/\*([^*]*)\*/);
+	if (italicMatch) {
+		const context = italicMatch[1]?.trim() || "Scene";
+		return { context, date };
+	}
+
+	const cleanedContext = working.replace(/^[—:-]+\s*/, "").trim();
+	return {
+		context: cleanedContext || "Scene",
+		date,
+	};
+}
+
+/**
+ * Match a session heading line against standard or custom user-configured rules.
+ */
+export function parseSessionHeaderLine(
+	line: string,
+	options?: ParserOptions
+): ParsedSessionHeader | null {
+	const trimmed = line.trim();
+	if (!options?.enableCustomSessionSceneRules) {
+		const sessionMatch = trimmed.match(/^##\s+Session\s+(\d+)(.*)$/);
+		if (!sessionMatch || !sessionMatch[1]) return null;
+		const sessionNum = parseInt(sessionMatch[1], 10);
+		const sessionExtra = sessionMatch[2] || "";
+		return {
+			number: sessionNum,
+			title: sessionExtra.trim() || `Session ${sessionNum}`,
+		};
+	}
+
+	const { keywords, hashtags } = splitMarkerTokens(options.customSessionPattern, "Session");
+
+	for (const kw of keywords) {
+		const kwRe = new RegExp(
+			`^##\\s+${escapeRegExp(kw)}(?=$|\\s|[—:-])(?:\\s+(\\d+))?(?:\\s*[—:-]?\\s*(.*))?$`,
+			"i"
+		);
+		const match = trimmed.match(kwRe);
+		if (match) {
+			const parsedNum = match[1] ? parseInt(match[1], 10) : undefined;
+			const extra = match[2] ?? "";
+			const { cleaned, date } = stripDateFromText(extra);
+			const cleanTitle = cleaned || (parsedNum !== undefined ? `${kw} ${parsedNum}` : kw);
+			return {
+				number: parsedNum,
+				title: cleanTitle,
+				date,
+			};
+		}
+	}
+
+	for (const ht of hashtags) {
+		const escapedTag = escapeRegExp(ht);
+		const headingTagRe = new RegExp(`^##\\s+(?:(.*?)\\s+)?${escapedTag}(?=\\s|$)(.*)$`, "i");
+		const lineTagRe = new RegExp(`^${escapedTag}(?=\\s|$)(.*)$`, "i");
+		const match = trimmed.match(headingTagRe) ?? trimmed.match(lineTagRe);
+		if (match) {
+			const combinedExtra = `${match[1] ?? ""} ${match[2] ?? ""}`.trim();
+			const { cleaned, date } = stripDateFromText(combinedExtra);
+			const numMatch = cleaned.match(/^(?:Session\s+)?(\d+)\b(.*)$/i);
+			const parsedNum = numMatch && numMatch[1] ? parseInt(numMatch[1], 10) : undefined;
+			const titleText = (numMatch ? numMatch[2] : cleaned)?.trim() || date || ht;
+			return {
+				number: parsedNum,
+				title: titleText,
+				date,
+			};
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Match a scene heading line against standard or custom user-configured rules.
+ */
+export function parseSceneHeaderLine(
+	line: string,
+	options?: ParserOptions
+): ParsedSceneHeader | null {
+	const trimmed = line.trim();
+	const parseDates = Boolean(options?.parseSceneDates);
+
+	const richRe = new RegExp(`^###\\s+(${STANDARD_SCENE_ID_SOURCE})\\s*\\*([^*]*)\\*(.*)$`);
+	const richMatch = trimmed.match(richRe);
+	if (richMatch && richMatch[1]) {
+		const contextRaw = richMatch[2] ?? "";
+		const trailing = richMatch[3] ?? "";
+		let date: string | undefined;
+		let context = contextRaw.trim();
+
+		if (parseDates) {
+			const trailingDate = stripDateFromText(trailing).date;
+			if (trailingDate) {
+				date = trailingDate;
+			} else {
+				const contextStripped = stripDateFromText(context);
+				if (contextStripped.date) {
+					date = contextStripped.date;
+					context = contextStripped.cleaned;
+				}
+			}
+		}
+
+		return {
+			number: richMatch[1],
+			context: context || "Scene",
+			date,
+		};
+	}
+
+	const simpleRe = new RegExp(`^###\\s+(${STANDARD_SCENE_ID_SOURCE})(?:\\s+(.*))?$`);
+	const simpleMatch = trimmed.match(simpleRe);
+	if (simpleMatch && simpleMatch[1]) {
+		const { context, date } = extractSceneContextAndDate(simpleMatch[2] ?? "", parseDates);
+		return {
+			number: simpleMatch[1],
+			context,
+			date,
+		};
+	}
+
+	if (!options?.enableCustomSessionSceneRules) {
+		return null;
+	}
+
+	const { keywords, hashtags } = splitMarkerTokens(options.customScenePattern, "Scene");
+
+	for (const kw of keywords) {
+		const kwRe = new RegExp(`^###\\s+${escapeRegExp(kw)}(?=\\s|$)(.*)$`, "i");
+		const match = trimmed.match(kwRe);
+		if (match) {
+			let remainder = (match[1] ?? "").trim();
+			let sceneNumber: string | undefined;
+
+			const idMatch = remainder.match(/^([A-Za-z]*\d+(?:\.\d+|[a-z]+)?)(?=\s|$)(.*)$/);
+			if (idMatch && idMatch[1] && !ISO_DATE_RE.test(idMatch[1])) {
+				const idToken = idMatch[1];
+				sceneNumber = /^(?:T\d+-)?S\d+/i.test(idToken) ? idToken : `${kw} ${idToken}`;
+				remainder = (idMatch[2] ?? "").trim();
+			}
+
+			const { context, date } = extractSceneContextAndDate(remainder, parseDates);
+			return {
+				number: sceneNumber,
+				context,
+				date,
+			};
+		}
+	}
+
+	for (const ht of hashtags) {
+		const escapedTag = escapeRegExp(ht);
+		const headingTagRe = new RegExp(`^###\\s+(?:(.*?)\\s+)?${escapedTag}(?=\\s|$)(.*)$`, "i");
+		const lineTagRe = new RegExp(`^${escapedTag}(?=\\s|$)(.*)$`, "i");
+		const match = trimmed.match(headingTagRe) ?? trimmed.match(lineTagRe);
+		if (match) {
+			let remainder = `${match[1] ?? ""} ${match[2] ?? ""}`.trim();
+			let sceneNumber: string | undefined;
+			const idMatch = remainder.match(new RegExp(`^(${STANDARD_SCENE_ID_SOURCE})(?=\\s|$)(.*)$`));
+			if (idMatch && idMatch[1] && !ISO_DATE_RE.test(idMatch[1])) {
+				sceneNumber = idMatch[1];
+				remainder = (idMatch[2] ?? "").trim();
+			}
+			const { context, date } = extractSceneContextAndDate(remainder, parseDates);
+			return {
+				number: sceneNumber,
+				context,
+				date,
+			};
+		}
+	}
+
+	return null;
 }
 
 export interface ParsedItem {
@@ -52,7 +329,7 @@ export interface ParsedItem {
 	firstMention: number;
 	lastMention: number;
 	slotParent?: string;
-    isContainer: boolean;
+	isContainer: boolean;
 }
 
 export interface ParsedWealth {
@@ -100,36 +377,63 @@ export interface ParsedElements {
 export class NotationParser {
 	private static cache: {
 		content: string;
+		optionsKey: string;
 		result: ParsedElements;
 	} | null = null;
 
 	/**
-	 * Parse all Lonelog notation elements from content
-	 * Results are cached based on content hash
+	 * Build a deterministic cache key for parser options so calls with
+	 * different settings never reuse each other's cached results.
 	 */
-	static parse(content: string): ParsedElements {
+	private static getOptionsCacheKey(options?: ParserOptions): string {
+		if (!options) return "";
+		const customSessionScene = Boolean(options.enableCustomSessionSceneRules);
+		const parseSceneDates = Boolean(options.parseSceneDates);
+		const npcArchiving = Boolean(options.enableNpcArchiving);
+
+		if (!customSessionScene && !parseSceneDates && !npcArchiving) {
+			return "";
+		}
+
+		return JSON.stringify([
+			customSessionScene,
+			customSessionScene ? (options.customSessionPattern ?? "") : "",
+			customSessionScene ? (options.customScenePattern ?? "") : "",
+			parseSceneDates,
+			npcArchiving,
+			npcArchiving ? (options.npcArchiveTags ?? "") : "",
+		]);
+	}
+
+	/**
+	 * Parse all Lonelog notation elements from content
+	 * Results are cached based on content hash and parser options
+	 */
+	static parse(content: string, options?: ParserOptions): ParsedElements {
+		const optionsKey = this.getOptionsCacheKey(options);
+
 		// Check cache
-		if (this.cache && this.cache.content === content) {
+		if (this.cache && this.cache.content === content && this.cache.optionsKey === optionsKey) {
 			return this.cache.result;
 		}
 
-		const npcs = this.parseNPCs(content);
+		const npcs = this.parseNPCs(content, options);
 		const locations = this.parseLocations(content);
 		const threads = this.parseThreads(content);
 		const pcs = this.parsePCs(content);
 		const rooms = this.parseRooms(content);
 		const progress = this.parseProgress(content);
-		const sessions = this.parseSessions(content);
+		const sessions = this.parseSessions(content, options);
 		const combat = this.parseCombatEncounters(content);
 		const inventory = this.parseInventory(content);
 		const wealth = this.parseWealth(content);
 
-		const result: ParsedElements = { 
-			npcs, locations, threads, pcs, rooms, progress, sessions, combat, inventory, wealth 
+		const result: ParsedElements = {
+			npcs, locations, threads, pcs, rooms, progress, sessions, combat, inventory, wealth
 		};
 
 		// Update cache
-		this.cache = { content, result };
+		this.cache = { content, optionsKey, result };
 
 		return result;
 	}
@@ -142,9 +446,30 @@ export class NotationParser {
 	}
 
 	/**
+	 * Find the combat encounter enclosing a given 0-based editor line, if any.
+	 */
+	static getCombatEncounterAtLine(
+		encounters: ParsedCombatEncounter[],
+		line: number
+	): ParsedCombatEncounter | null {
+		for (const encounter of encounters) {
+			if (
+				line >= encounter.startLine &&
+				(encounter.endLine === undefined || line <= encounter.endLine)
+			) {
+				return encounter;
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * Parse NPC tags: [N:Name|tag1|tag2]
 	 */
-	private static parseNPCs(content: string): Map<string, ParsedEntity> {
+	private static parseNPCs(
+		content: string,
+		options?: ParserOptions
+	): Map<string, ParsedEntity> {
 		const npcRegex = /\[#?N:([^\]|]+)(\|([^\]]*))?\]/g;
 		const npcs = new Map<string, ParsedEntity>();
 
@@ -152,9 +477,37 @@ export class NotationParser {
 		while ((match = npcRegex.exec(content)) !== null) {
 			if (!match[1]) continue;
 			if (match[0]?.startsWith("[#")) continue;
-			this.parseEntity(match, content, npcs)
+			this.parseEntity(match, content, npcs);
 		}
+
+		if (options?.enableNpcArchiving) {
+			const archiveTags = this.parseArchiveTagSet(options.npcArchiveTags);
+			npcs.forEach((npc) => {
+				if (this.isEntityArchived(npc.tags, archiveTags)) {
+					npc.archived = true;
+				}
+			});
+		}
+
 		return npcs;
+	}
+
+	private static parseArchiveTagSet(rawTags?: string): Set<string> {
+		const parsed = (rawTags ?? "")
+			.split(",")
+			.map((tag) => tag.trim().toLowerCase())
+			.filter((tag) => tag.length > 0);
+		if (parsed.length > 0) {
+			return new Set(parsed);
+		}
+		return new Set(["dead", "archived", "retired"]);
+	}
+
+	private static isEntityArchived(tags: string[], archiveTags: Set<string>): boolean {
+		return tags.some((tag) => {
+			const normalized = tag.trim().toLowerCase();
+			return archiveTags.has(normalized) || archiveTags.has(this.getEntityTagKey(tag));
+		});
 	}
 
 	/**
@@ -224,21 +577,21 @@ export class NotationParser {
 			const id = match[1].trim();
 			const partsStr = match[3] || "";
 			const parts = partsStr.split("|").map(p => p.trim());
-			
+
 			const statusPart = parts[0] || "";
 			const description = parts[1] || undefined;
 			const exitsStr = parts[2] || "";
-			
+
 			// Handle status (including +prefix for adding)
 			let newStatuses = statusPart.split(",").map(s => s.trim()).filter(s => s);
-			
+
 			const lineNum = this.getLineNumber(content, match.index);
-			
+
 			if (rooms.has(id)) {
 				const existing = rooms.get(id)!;
 				existing.mentions.push(lineNum);
 				existing.lastMention = lineNum;
-				
+
 				// Update status
 				if (statusPart.startsWith("+")) {
 					// Additive status
@@ -250,9 +603,9 @@ export class NotationParser {
 					// Replace status
 					existing.status = newStatuses;
 				}
-				
+
 				if (description) existing.description = description;
-				
+
 				// Handle exits
 				if (exitsStr.startsWith("exits ")) {
 					const exits = exitsStr.replace("exits ", "").split(",").map(e => e.trim()).filter(e => e);
@@ -262,10 +615,10 @@ export class NotationParser {
 				}
 			} else {
 				// Create new room
-				const exits = exitsStr.startsWith("exits ") 
+				const exits = exitsStr.startsWith("exits ")
 					? exitsStr.replace("exits ", "").split(",").map(e => e.trim()).filter(e => e)
 					: [];
-					
+
 				rooms.set(id, {
 					id,
 					status: newStatuses,
@@ -292,8 +645,8 @@ export class NotationParser {
 		while ((match = pcRegex.exec(content)) !== null) {
 			if (!match[1]) continue;
 			if (match[0]?.startsWith("[#")) continue;
-			this.parseEntity(match, content, pcs);	
-			
+			this.parseEntity(match, content, pcs);
+
 		}
 
 		return pcs;
@@ -337,7 +690,7 @@ export class NotationParser {
 			const current = match[4] !== undefined ? parseFloat(match[4]) : parseFloat(match[2]);
 			const max = match[5] !== undefined ? parseFloat(match[5])
 				: match[3] !== undefined ? parseFloat(match[3])
-				: undefined;
+					: undefined;
 			const line = this.getLineNumber(content, match.index);
 
 			progress.push({
@@ -394,7 +747,7 @@ export class NotationParser {
 			// Handle shorthand deltas like [Inv:Torch-1] in the name field
 			let name = namePart;
 			let quantity = "";
-			
+
 			const deltaMatch = namePart.match(/^(.+?)\s*([+-]\d+)$/);
 			if (deltaMatch && deltaMatch[1]) {
 				name = deltaMatch[1].trim();
@@ -488,131 +841,131 @@ export class NotationParser {
 	 *   [Inv:Backpack 1|Pickaxe->Shovel] — replace item in container
 	 */
 	private static parseInventorySlot(
-	    inventory: Map<string, ParsedItem>,
-	    name: string,
-	    parts: string[],
-	    lineNum: number
+		inventory: Map<string, ParsedItem>,
+		name: string,
+		parts: string[],
+		lineNum: number
 	): boolean {
-	    const SLOT_CONTENT_SKIP = new Set(["empty", "depleted"]);
-	    const isSlotName = /^.+\s+\d+$/i.test(name);
+		const SLOT_CONTENT_SKIP = new Set(["empty", "depleted"]);
+		const isSlotName = /^.+\s+\d+$/i.test(name);
 
-	    if (!isSlotName || !parts[0]) return false;
+		if (!isSlotName || !parts[0]) return false;
 
-	    const slotMultiplierRe = /^[A-Za-z].+?\s*×\s*\d+/;
-	    const isSlotMultiplier = slotMultiplierRe.test(parts[0]);
+		const slotMultiplierRe = /^[A-Za-z].+?\s*×\s*\d+/;
+		const isSlotMultiplier = slotMultiplierRe.test(parts[0]);
 
-	    const isSlotUnique =
-	        !isSlotMultiplier &&
-	        !parts[0].match(/^\d/) &&
-	        !parts[0].startsWith("+") &&
-	        !parts[0].startsWith("-") &&
-	        !parts[0].includes("->") &&
-	        !parts[0].includes("→") &&
-	        !SLOT_CONTENT_SKIP.has(parts[0].toLowerCase());
+		const isSlotUnique =
+			!isSlotMultiplier &&
+			!parts[0].match(/^\d/) &&
+			!parts[0].startsWith("+") &&
+			!parts[0].startsWith("-") &&
+			!parts[0].includes("->") &&
+			!parts[0].includes("→") &&
+			!SLOT_CONTENT_SKIP.has(parts[0].toLowerCase());
 
-	    const isSlotMutation =
-	        !isSlotMultiplier &&
-	        !isSlotUnique &&
-	        !parts[0].match(/^\d/) &&
-	        !SLOT_CONTENT_SKIP.has(parts[0].toLowerCase());
+		const isSlotMutation =
+			!isSlotMultiplier &&
+			!isSlotUnique &&
+			!parts[0].match(/^\d/) &&
+			!SLOT_CONTENT_SKIP.has(parts[0].toLowerCase());
 
-	    if (isSlotMultiplier) {
-	        this.upsertSlotContainer(inventory, name, parts.slice(1), lineNum);
-	        const subItemRe = /([^,×]+?)\s*×\s*(\d+)/g;
-	        let sub;
-	        while ((sub = subItemRe.exec(parts[0])) !== null) {
+		if (isSlotMultiplier) {
+			this.upsertSlotContainer(inventory, name, parts.slice(1), lineNum);
+			const subItemRe = /([^,×]+?)\s*×\s*(\d+)/g;
+			let sub;
+			while ((sub = subItemRe.exec(parts[0])) !== null) {
 				if (!sub[1] || !sub[2]) continue;
-	            const subName = sub[1].trim();
-	            const subQty = sub[2];
-	            if (inventory.has(subName)) {
-	                const existing = inventory.get(subName)!;
-	                existing.mentions.push(lineNum);
-	                existing.lastMention = lineNum;
-	                existing.quantity = subQty;
-	            } else {
-	                inventory.set(subName, {
-	                    name: subName, quantity: subQty, properties: parts.slice(1).filter(p => p),
-	                    mentions: [lineNum], firstMention: lineNum, lastMention: lineNum,
-	                    slotParent: name, isContainer: false,
-	                });
-	            }
-	        }
-	        return true;
-	    }
+				const subName = sub[1].trim();
+				const subQty = sub[2];
+				if (inventory.has(subName)) {
+					const existing = inventory.get(subName)!;
+					existing.mentions.push(lineNum);
+					existing.lastMention = lineNum;
+					existing.quantity = subQty;
+				} else {
+					inventory.set(subName, {
+						name: subName, quantity: subQty, properties: parts.slice(1).filter(p => p),
+						mentions: [lineNum], firstMention: lineNum, lastMention: lineNum,
+						slotParent: name, isContainer: false,
+					});
+				}
+			}
+			return true;
+		}
 
-	    if (isSlotUnique) {
-	        this.upsertSlotContainer(inventory, name, [], lineNum);
-	        const itemName = parts[0];
-	        const itemProps = parts.slice(1).filter(p => p);
-	        if (!inventory.has(itemName)) {
-	            inventory.set(itemName, {
-	                name: itemName, quantity: "1", properties: itemProps,
-	                mentions: [lineNum], firstMention: lineNum, lastMention: lineNum,
-	                slotParent: name, isContainer: false,
-	            });
-	        } else {
-	            const existing = inventory.get(itemName)!;
-	            existing.mentions.push(lineNum);
-	            existing.lastMention = lineNum;
-	        }
-	        return true;
-	    }
+		if (isSlotUnique) {
+			this.upsertSlotContainer(inventory, name, [], lineNum);
+			const itemName = parts[0];
+			const itemProps = parts.slice(1).filter(p => p);
+			if (!inventory.has(itemName)) {
+				inventory.set(itemName, {
+					name: itemName, quantity: "1", properties: itemProps,
+					mentions: [lineNum], firstMention: lineNum, lastMention: lineNum,
+					slotParent: name, isContainer: false,
+				});
+			} else {
+				const existing = inventory.get(itemName)!;
+				existing.mentions.push(lineNum);
+				existing.lastMention = lineNum;
+			}
+			return true;
+		}
 
-	    if (SLOT_CONTENT_SKIP.has(parts[0].toLowerCase())) {
-	        this.upsertSlotContainer(inventory, name, [], lineNum);
-	        return true;
-	    }
+		if (SLOT_CONTENT_SKIP.has(parts[0].toLowerCase())) {
+			this.upsertSlotContainer(inventory, name, [], lineNum);
+			return true;
+		}
 
-	    if (isSlotMutation) {
-	        const mutation = parts[0];
-	        if (mutation.startsWith("+")) {
-	            const itemName = mutation.slice(1).trim();
-	            if (!inventory.has(itemName)) {
-	                inventory.set(itemName, {
-	                    name: itemName, quantity: "1", properties: parts.slice(1).filter(p => p),
-	                    mentions: [lineNum], firstMention: lineNum, lastMention: lineNum,
-	                    slotParent: name, isContainer: false,
-	                });
-	            }
-	        } else if (mutation.startsWith("-")) {
-	            const itemName = mutation.slice(1).trim();
-	            inventory.delete(itemName);
-	        } else if (mutation.includes("->") || mutation.includes("→")) {
-	            const [from, to] = mutation.replace(/→/g, "->").split("->").map(s => s.trim());
-	            if (from && to && inventory.has(from)) {
-	                const existing = inventory.get(from)!;
-	                inventory.delete(from);
-	                inventory.set(to, {
-	                    ...existing,
-	                    name: to,
-	                    mentions: [...existing.mentions, lineNum],
-	                    lastMention: lineNum,
-	                });
-	            }
-	        }
-	        return true;
-	    }
+		if (isSlotMutation) {
+			const mutation = parts[0];
+			if (mutation.startsWith("+")) {
+				const itemName = mutation.slice(1).trim();
+				if (!inventory.has(itemName)) {
+					inventory.set(itemName, {
+						name: itemName, quantity: "1", properties: parts.slice(1).filter(p => p),
+						mentions: [lineNum], firstMention: lineNum, lastMention: lineNum,
+						slotParent: name, isContainer: false,
+					});
+				}
+			} else if (mutation.startsWith("-")) {
+				const itemName = mutation.slice(1).trim();
+				inventory.delete(itemName);
+			} else if (mutation.includes("->") || mutation.includes("→")) {
+				const [from, to] = mutation.replace(/→/g, "->").split("->").map(s => s.trim());
+				if (from && to && inventory.has(from)) {
+					const existing = inventory.get(from)!;
+					inventory.delete(from);
+					inventory.set(to, {
+						...existing,
+						name: to,
+						mentions: [...existing.mentions, lineNum],
+						lastMention: lineNum,
+					});
+				}
+			}
+			return true;
+		}
 
-	    return false;
+		return false;
 	}
 
 	private static upsertSlotContainer(
-	    inventory: Map<string, ParsedItem>,
-	    name: string,
-	    properties: string[],
-	    lineNum: number
+		inventory: Map<string, ParsedItem>,
+		name: string,
+		properties: string[],
+		lineNum: number
 	): void {
-	    if (!inventory.has(name)) {
-	        inventory.set(name, {
-	            name, quantity: "", properties,
-	            mentions: [lineNum], firstMention: lineNum, lastMention: lineNum,
-	            isContainer: true,
-	        });
-	    } else {
-	        const existing = inventory.get(name)!;
-	        existing.mentions.push(lineNum);
-	        existing.lastMention = lineNum;
-	    }
+		if (!inventory.has(name)) {
+			inventory.set(name, {
+				name, quantity: "", properties,
+				mentions: [lineNum], firstMention: lineNum, lastMention: lineNum,
+				isContainer: true,
+			});
+		} else {
+			const existing = inventory.get(name)!;
+			existing.mentions.push(lineNum);
+			existing.lastMention = lineNum;
+		}
 	}
 
 	private static applyInventoryDelta(
@@ -789,7 +1142,7 @@ export class NotationParser {
 		while ((match = wealthRegex.exec(content)) !== null) {
 			if (!match[1]) continue;
 			const parts = match[1].split("|").map(p => p.trim());
-			
+
 			parts.forEach(part => {
 				// Match "Gold 10" or "Gold+5" or "Gold 10->15"
 				const m = part.match(/^([^+\-\s>]+)\s*([+\-\d>→].*)$/);
@@ -937,69 +1290,67 @@ export class NotationParser {
 	}
 
 	/**
-	 * Parse sessions and scenes: ## Session X, ### S1
+	 * Parse sessions and scenes: ## Session X, ### S1 (plus optional custom rules)
 	 */
-	private static parseSessions(content: string): ParsedSession[] {
+	private static parseSessions(content: string, options?: ParserOptions): ParsedSession[] {
 		const lines = content.split("\n");
 		const sessions: ParsedSession[] = [];
 		let currentSession: ParsedSession | null = null;
+		let maxSessionNumber = 0;
 
 		lines.forEach((line, index) => {
-			// Match session header: ## Session 1
-			const sessionMatch = line.match(/^##\s+Session\s+(\d+)(.*)$/);
-			if (sessionMatch && sessionMatch[1]) {
+			const sessionHeader = parseSessionHeaderLine(line, options);
+			if (sessionHeader) {
 				if (currentSession) {
 					sessions.push(currentSession);
 				}
 
-				const sessionNum = sessionMatch[1];
-				const sessionExtra = sessionMatch[2] || "";
+				const sessionNumber = sessionHeader.number ?? maxSessionNumber + 1;
+				maxSessionNumber = Math.max(maxSessionNumber, sessionNumber);
 
 				currentSession = {
-					number: parseInt(sessionNum),
-					title: sessionExtra.trim() || `Session ${sessionNum}`,
+					number: sessionNumber,
+					title: sessionHeader.title,
 					line: index,
+					date: sessionHeader.date,
 					scenes: [],
 				};
 
-				// Try to extract date from next line
-				if (index + 1 < lines.length) {
-					const nextLine = lines[index + 1];
-					if (nextLine) {
-						const dateMatch = nextLine.match(/Date:\s*(\d{4}-\d{2}-\d{2})/);
-						if (dateMatch && dateMatch[1]) {
-							currentSession.date = dateMatch[1];
+				// Extract date from following metadata line(s) if not already found inline
+				if (!currentSession.date && index + 1 < lines.length) {
+					const maxLookahead = options?.enableCustomSessionSceneRules ? Math.min(index + 4, lines.length) : index + 2;
+					for (let look = index + 1; look < maxLookahead; look++) {
+						const metaLine = lines[look];
+						if (!metaLine || metaLine.trim() === "" || metaLine.trim().startsWith("#")) {
+							break;
+						}
+						const explicitDate = metaLine.match(/Date:\s*(\d{4}-\d{2}-\d{2})/i);
+						if (explicitDate && explicitDate[1]) {
+							currentSession.date = explicitDate[1];
+							break;
+						}
+						if (options?.enableCustomSessionSceneRules) {
+							const isoMatch = metaLine.match(ISO_DATE_RE);
+							if (isoMatch && isoMatch[1]) {
+								currentSession.date = isoMatch[1];
+								break;
+							}
 						}
 					}
 				}
 				return;
 			}
 
-			// Match scene marker: ### S1 *context* or ### T1-S1 *context*
-			// Regex supports S1, S1a, T1-S1, etc.
-			const sceneMatch = line.match(/^###\s+([A-Z\d.-]+)\s*\*([^*]*)\*/);
-			if (sceneMatch && sceneMatch[1] && currentSession) {
-				currentSession.scenes.push({
-					number: sceneMatch[1],
-					context: sceneMatch[2]?.trim() || "Scene",
-					line: index,
-				});
-				return;
-			}
+			if (!currentSession) return;
 
-			// Also match simpler scene format: ### S1
-			const simpleSceneMatch = line.match(/^###\s+([A-Z\d.-]+)(?:\s+(.*))?$/);
-			if (
-				simpleSceneMatch &&
-				simpleSceneMatch[1] &&
-				currentSession &&
-				!sceneMatch
-			) {
-				const sceneNumber = simpleSceneMatch[1];
+			const sceneHeader = parseSceneHeaderLine(line, options);
+			if (sceneHeader) {
+				const sceneNumber = sceneHeader.number ?? `S${currentSession.scenes.length + 1}`;
 				currentSession.scenes.push({
 					number: sceneNumber,
-					context: simpleSceneMatch[2]?.trim() || "Scene",
+					context: sceneHeader.context,
 					line: index,
+					date: sceneHeader.date,
 				});
 			}
 		});
@@ -1098,7 +1449,7 @@ export class NotationParser {
 		return encounters;
 	}
 
-	private static parseEntity(match: RegExpExecArray, content: string, entity: Map<string, ParsedEntity>){
+	private static parseEntity(match: RegExpExecArray, content: string, entity: Map<string, ParsedEntity>) {
 		if (!match[1]) return;
 		const name = match[1].trim();
 		const tagsStr = match[3] || "";
@@ -1119,14 +1470,14 @@ export class NotationParser {
 			existing.tags = this.mergeEntityTags(existing.tags, tags);
 		} else {
 			// Create new entry
-				 entity.set(name, {
+			entity.set(name, {
 				name,
 				tags,
 				mentions: [lineNum],
 				firstMention: lineNum,
 				lastMention: lineNum,
 			});
-			}	
+		}
 	}
 
 	private static mergeEntityTags(existingTags: string[], incomingTags: string[]): string[] {

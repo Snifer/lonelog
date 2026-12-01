@@ -1,12 +1,13 @@
 import { ItemView, TFile, WorkspaceLeaf, debounce } from "obsidian";
 import { t } from "../i18n/i18n";
 import LonelogPlugin from "../main";
+import { getParserOptions, subscribeToSettingsChange } from "../settings";
 import {
 	PartylogParsedDocument,
 	PartylogParser,
 	PartylogTimelineEntry,
 } from "../utils/partylog-parser";
-import { ParsedEntity, ParsedSession, ParsedThread } from "../utils/parser";
+import { ParsedEntity, ParsedSession, ParsedThread, partitionArchivedEntities } from "../utils/parser";
 
 export const PARTYLOG_DASHBOARD_VIEW_TYPE = "lonelog-partylog-dashboard";
 
@@ -54,6 +55,10 @@ export class PartylogDashboardView extends ItemView {
 			})
 		);
 
+		subscribeToSettingsChange(this, this.plugin, () => {
+			this.debouncedRefresh();
+		});
+
 		this.debouncedRefresh();
 		return Promise.resolve();
 	}
@@ -79,7 +84,7 @@ export class PartylogDashboardView extends ItemView {
 
 		this.currentFile = activeFile;
 		const content = await this.app.vault.read(activeFile);
-		const parsed = PartylogParser.parse(content);
+		const parsed = PartylogParser.parse(content, getParserOptions(this.plugin.settings));
 
 		this.renderHeader(container, activeFile.basename, parsed);
 
@@ -265,6 +270,9 @@ export class PartylogDashboardView extends ItemView {
 				const item = scenesList.createEl("button", { cls: "lonelog-scene-btn" });
 				item.createSpan({ text: scene.number, cls: "lonelog-scene-number" });
 				item.createSpan({ text: scene.context, cls: "lonelog-scene-context" });
+				if (scene.date) {
+					item.createSpan({ text: ` • ${scene.date}`, cls: "lonelog-scene-date" });
+				}
 				item.addEventListener("click", () => this.jumpToLine(scene.line));
 			});
 		});
@@ -296,7 +304,14 @@ export class PartylogDashboardView extends ItemView {
 		const right = container.createDiv({ cls: "ll-dashboard-col ll-data-col" });
 
 		this.renderEntityMapSection(left, t("views.pcs"), parsed.pcs);
-		this.renderEntityMapSection(left, t("views.npcs"), parsed.npcs);
+		this.renderEntityMapSection(
+			left,
+			t("views.npcs"),
+			parsed.npcs,
+			this.plugin.settings.enableNpcArchiving
+				? this.plugin.settings.npcArchiveDisplayMode
+				: undefined
+		);
 		this.renderEntityMapSection(left, t("views.locations"), parsed.locations);
 		this.renderThreadMapSection(left, t("views.threads"), parsed.threads);
 		this.renderPartyResourcesSection(right, parsed);
@@ -456,9 +471,44 @@ export class PartylogDashboardView extends ItemView {
 		}
 	}
 
-	private renderEntityMapSection(container: HTMLElement, title: string, entities: Map<string, ParsedEntity>): void {
+	private renderEntityMapSection(
+		container: HTMLElement,
+		title: string,
+		entities: Map<string, ParsedEntity>,
+		archiveMode?: "collapse" | "hide"
+	): void {
 		const section = container.createDiv({ cls: "ll-dashboard-section" });
 		section.createEl("h2", { text: title });
+
+		if (archiveMode) {
+			const { active, archived } = partitionArchivedEntities(entities);
+			const showArchived = archived.length > 0 && archiveMode !== "hide";
+
+			if (active.length === 0 && !showArchived) {
+				section.createDiv({ text: t("views.no-story"), cls: "ll-empty-hint" });
+				return;
+			}
+
+			if (active.length > 0) {
+				active
+					.sort((a, b) => a.name.localeCompare(b.name))
+					.forEach((entity) => this.renderEntityMapRow(section, entity));
+			} else {
+				section.createDiv({ text: t("views.no-active-npcs"), cls: "ll-empty-hint" });
+			}
+
+			if (showArchived) {
+				const details = section.createEl("details", { cls: "ll-archived-details" });
+				details.createEl("summary", {
+					text: `${t("views.archived-npcs")} (${archived.length})`,
+					cls: "ll-archived-summary",
+				});
+				archived
+					.sort((a, b) => a.name.localeCompare(b.name))
+					.forEach((entity) => this.renderEntityMapRow(details, entity, true));
+			}
+			return;
+		}
 
 		if (entities.size === 0) {
 			section.createDiv({ text: t("views.no-story"), cls: "ll-empty-hint" });
@@ -468,13 +518,19 @@ export class PartylogDashboardView extends ItemView {
 		Array.from(entities.values())
 			.sort((a, b) => a.name.localeCompare(b.name))
 			.forEach((entity) => {
-				const row = section.createDiv({ cls: "ll-entity-item" });
-				row.createSpan({ text: entity.name, cls: "ll-entity-name" });
-				if (entity.tags.length > 0) {
-					const tags = row.createDiv({ cls: "ll-room-statuses" });
-					entity.tags.forEach((tag) => tags.createSpan({ text: tag, cls: "ll-tag-badge" }));
-				}
+				this.renderEntityMapRow(section, entity);
 			});
+	}
+
+	private renderEntityMapRow(container: HTMLElement, entity: ParsedEntity, isArchived = false): void {
+		const row = container.createDiv({
+			cls: isArchived ? "ll-entity-item is-archived" : "ll-entity-item",
+		});
+		row.createSpan({ text: entity.name, cls: "ll-entity-name" });
+		if (entity.tags.length > 0) {
+			const tags = row.createDiv({ cls: "ll-room-statuses" });
+			entity.tags.forEach((tag) => tags.createSpan({ text: tag, cls: "ll-tag-badge" }));
+		}
 	}
 
 	private renderThreadMapSection(container: HTMLElement, title: string, threads: Map<string, ParsedThread>): void {

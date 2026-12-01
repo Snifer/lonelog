@@ -13,6 +13,8 @@ import {
 	TFile,
 } from "obsidian";
 import { NotationParser, ParsedElements } from "./parser";
+import { getParserOptions } from "../settings";
+import type LonelogPlugin from "../main";
 
 interface TagSuggestion {
 	name: string;
@@ -20,6 +22,7 @@ interface TagSuggestion {
 	tags?: string[];
 	current?: number;
 	max?: number;
+	archived?: boolean;
 	displayText: string;
 }
 
@@ -27,9 +30,19 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 	private parsedElements: ParsedElements | null = null;
 	private lastContent: string = "";
 	private activeSessionKey: string | null = null;
+	private plugin?: LonelogPlugin;
 
-	constructor(app: App) {
+	constructor(app: App, plugin?: LonelogPlugin) {
 		super(app);
+		this.plugin = plugin;
+	}
+
+	/**
+	 * Reset cached parse results (e.g., when plugin settings change).
+	 */
+	invalidateCache(): void {
+		this.parsedElements = null;
+		this.activeSessionKey = null;
 	}
 
 	/**
@@ -56,7 +69,8 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 			// while the user keeps typing inside the same tag context.
 			if (sessionKey !== this.activeSessionKey) {
 				const content = editor.getValue();
-				this.parsedElements = NotationParser.parse(content);
+				const options = this.plugin ? getParserOptions(this.plugin.settings) : undefined;
+				this.parsedElements = NotationParser.parse(content, options);
 				this.lastContent = content;
 				this.activeSessionKey = sessionKey;
 			}
@@ -91,7 +105,8 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 		// reparsing the full document.
 		if (!this.parsedElements) {
 			const content = context.editor.getValue();
-			this.parsedElements = NotationParser.parse(content);
+			const options = this.plugin ? getParserOptions(this.plugin.settings) : undefined;
+			this.parsedElements = NotationParser.parse(content, options);
 			this.lastContent = content;
 		}
 
@@ -125,7 +140,7 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 		} else if (/\[(#)?Wealth:[^\]|]*$/i.test(beforeCursor)) {
 			return this.getWealthSuggestions(query);
 		} else if (/\[(#)?F:[^\]|]*$/i.test(beforeCursor)) {
-			return this.getFoeSuggestions(query);
+			return this.getFoeSuggestions(query, context.start.line);
 		}
 
 		return [];
@@ -138,9 +153,11 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 	private getNPCSuggestions(query: string): TagSuggestion[] {
 		if (!this.parsedElements) return [];
 
+		const hideArchivedNpcs = Boolean(this.plugin?.settings.enableNpcArchiving);
 		const suggestions: TagSuggestion[] = [];
 
 		for (const [name, npc] of this.parsedElements.npcs.entries()) {
+			if (hideArchivedNpcs && npc.archived) continue;
 			if (query === "" || name.toLowerCase().includes(query)) {
 				const tagsDisplay =
 					npc.tags.length > 0 ? ` (${npc.tags.join(", ")})` : "";
@@ -148,6 +165,7 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 					name,
 					type: "npc",
 					tags: npc.tags,
+					archived: npc.archived,
 					displayText: `${name}${tagsDisplay}`,
 				});
 			}
@@ -344,13 +362,24 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 	/**
 	 * Get Foe suggestions
 	 */
-	private getFoeSuggestions(query: string): TagSuggestion[] {
+	private getFoeSuggestions(query: string, cursorLine: number): TagSuggestion[] {
 		if (!this.parsedElements) return [];
+
+		const isolateCombatFoes = Boolean(this.plugin?.settings.isolateCombatFoes);
+		let encounters = this.parsedElements.combat;
+
+		if (isolateCombatFoes) {
+			const activeEncounter = NotationParser.getCombatEncounterAtLine(
+				this.parsedElements.combat,
+				cursorLine
+			);
+			encounters = activeEncounter ? [activeEncounter] : [];
+		}
 
 		const suggestions: TagSuggestion[] = [];
 		const seenFoes = new Set<string>();
 
-		for (const encounter of this.parsedElements.combat) {
+		for (const encounter of encounters) {
 			for (const [name, combatant] of encounter.combatants.entries()) {
 				if (combatant.type === "foe" && !seenFoes.has(name)) {
 					seenFoes.add(name);
@@ -386,6 +415,11 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 			if (aName === lowerQuery && bName !== lowerQuery) return -1;
 			if (aName !== lowerQuery && bName === lowerQuery) return 1;
 
+			// Active entries before archived entries
+			if (Boolean(a.archived) !== Boolean(b.archived)) {
+				return a.archived ? 1 : -1;
+			}
+
 			// Starts with query
 			const aStarts = aName.startsWith(lowerQuery);
 			const bStarts = bName.startsWith(lowerQuery);
@@ -401,7 +435,9 @@ export class LonelogAutoComplete extends EditorSuggest<TagSuggestion> {
 	 * Render suggestion in popup
 	 */
 	renderSuggestion(suggestion: TagSuggestion, el: HTMLElement): void {
-		const container = el.createDiv({ cls: "lonelog-suggestion" });
+		const container = el.createDiv({
+			cls: suggestion.archived ? "lonelog-suggestion is-archived" : "lonelog-suggestion",
+		});
 
 		// Name and type
 		const nameEl = container.createDiv({ cls: "lonelog-suggestion-name" });

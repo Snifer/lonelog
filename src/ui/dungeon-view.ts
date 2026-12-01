@@ -6,15 +6,20 @@
 import { ItemView, WorkspaceLeaf, TFile } from "obsidian";
 import { NotationParser, ParsedElements } from "../utils/parser";
 import { t } from "../i18n/i18n";
+import { getParserOptions, subscribeToSettingsChange } from "../settings";
+import type LonelogPlugin from "../main";
 
 export const DUNGEON_VIEW_TYPE = "lonelog-dungeon-view";
 
 export class DungeonStatusView extends ItemView {
 	private elements: ParsedElements | null = null;
 	private currentFile: TFile | null = null;
+	private plugin?: LonelogPlugin;
+	private lastRefreshId: number = 0;
 
-	constructor(leaf: WorkspaceLeaf) {
+	constructor(leaf: WorkspaceLeaf, plugin?: LonelogPlugin) {
 		super(leaf);
+		this.plugin = plugin;
 	}
 
 	getViewType(): string {
@@ -34,17 +39,21 @@ export class DungeonStatusView extends ItemView {
 		this.registerEvent(this.app.vault.on("modify", (file) => {
 			if (file === this.currentFile) void this.refresh();
 		}));
-		
+		subscribeToSettingsChange(this, this.plugin, () => {
+			void this.refresh();
+		});
+
 		await this.refresh();
 	}
 
 	async refresh(): Promise<void> {
+		const refreshId = ++this.lastRefreshId;
 		const container = this.contentEl;
-		container.empty();
 		container.addClass("lonelog-thread-container"); // Reuse the same premium sidebar padding/styles
 
 		const activeFile = this.app.workspace.getActiveFile();
 		if (!activeFile) {
+			container.empty();
 			container.createDiv({
 				text: t("views.no-active-file"),
 				cls: "lonelog-empty-state",
@@ -54,7 +63,11 @@ export class DungeonStatusView extends ItemView {
 
 		this.currentFile = activeFile;
 		const content = await this.app.vault.read(activeFile);
-		this.elements = NotationParser.parse(content);
+		if (refreshId !== this.lastRefreshId) return;
+
+		container.empty();
+		const options = this.plugin ? getParserOptions(this.plugin.settings) : undefined;
+		this.elements = NotationParser.parse(content, options);
 
 		const header = container.createDiv({ cls: "lonelog-thread-header" });
 		header.createEl("h4", { text: t("views.dungeon-header") });
@@ -71,17 +84,17 @@ export class DungeonStatusView extends ItemView {
 
 		this.elements.rooms.forEach(room => {
 			const item = list.createDiv({ cls: "lonelog-thread-item" });
-			
+
 			const nameRow = item.createDiv({ cls: "lonelog-thread-item-name-row" });
-			const nameBtn = nameRow.createEl("button", { 
-				text: room.id, 
-				cls: "lonelog-thread-item-name" 
+			const nameBtn = nameRow.createEl("button", {
+				text: room.id,
+				cls: "lonelog-thread-item-name"
 			});
 			nameBtn.addEventListener("click", () => this.jumpToLine(room.lastMention));
 
 			if (room.description) {
-				item.createDiv({ 
-					text: room.description, 
+				item.createDiv({
+					text: room.description,
 					cls: "lonelog-thread-item-tags", // Reuse description style
 					attr: { style: "font-style: italic; margin-bottom: 4px;" }
 				});
@@ -89,9 +102,9 @@ export class DungeonStatusView extends ItemView {
 
 			const statusRow = item.createDiv({ cls: "ll-room-statuses" });
 			room.status.forEach(s => {
-				statusRow.createSpan({ 
-					text: s, 
-					cls: `ll-room-status ll-status-${s.toLowerCase().replace(/\s+/g, "-")}` 
+				statusRow.createSpan({
+					text: s,
+					cls: `ll-room-status ll-status-${s.toLowerCase().replace(/\s+/g, "-")}`
 				});
 			});
 

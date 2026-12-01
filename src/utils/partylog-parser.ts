@@ -7,6 +7,7 @@ import {
 	ParsedRoom,
 	ParsedSession,
 	ParsedThread,
+	ParserOptions,
 } from "./parser";
 import { TableDefinition, TableResolver } from "./table-resolver";
 
@@ -241,8 +242,8 @@ interface PartylogParseState {
 const TAG_RE = /\[(#?(?:N|L|PC|Thread|E|Clock|Track|Timer|F|R|Inv|Wealth|Party|Faction|Goal|Quest|Loot|Advance|OOC)):[^\]]*\]/g;
 
 export class PartylogParser {
-	static parse(content: string): PartylogParsedDocument {
-		const base = NotationParser.parse(content);
+	static parse(content: string, options?: ParserOptions): PartylogParsedDocument {
+		const base = NotationParser.parse(content, options);
 		const parsedBlocks = this.parsePartylog(content);
 		const roster = this.buildRoster(parsedBlocks.timeline, parsedBlocks.dialogue);
 

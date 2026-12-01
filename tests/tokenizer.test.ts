@@ -100,4 +100,23 @@ describe("Tokenizer", () => {
 			expect(line[0]?.type).toBe("tag");
 		});
 	});
+
+	test("should tokenize custom session and scene markers when custom rules are enabled", () => {
+		const lines = [
+			"## 2026-12-01 #session",
+			"### #scene *Multi-day scene*",
+		];
+
+		const defaultTokens = tokenizeLines(lines);
+		expect(defaultTokens[0]?.[0]?.type).toBe("text");
+		expect(defaultTokens[1]?.[0]?.type).toBe("text");
+
+		const customTokens = tokenizeLines(lines, {
+			enableCustomSessionSceneRules: true,
+			customSessionPattern: "Session, #session",
+			customScenePattern: "Scene, #scene",
+		});
+		expect(customTokens[0]?.[0]?.type).toBe("header");
+		expect(customTokens[1]?.[0]?.type).toBe("scene");
+	});
 });

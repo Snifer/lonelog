@@ -1,4 +1,36 @@
 import { App, Editor, Modal, Setting } from "obsidian";
+import { DEFAULT_SETTINGS, getParserOptions, type LonelogSettings } from "../settings";
+import { parseSceneHeaderLine, parseSessionHeaderLine } from "../utils/parser";
+
+/**
+ * Render a user-configurable template string replacing {{placeholders}} and
+ * locating an optional {{cursor}} marker relative to the insertion start.
+ */
+export function renderTemplateText(
+	template: string,
+	variables: Record<string, string>
+): { text: string; cursorOffset: { line: number; ch: number } | null } {
+	let rendered = template;
+	for (const [key, value] of Object.entries(variables)) {
+		rendered = rendered.split(`{{${key}}}`).join(value);
+	}
+
+	const cursorToken = "{{cursor}}";
+	const cursorIndex = rendered.indexOf(cursorToken);
+	if (cursorIndex === -1) {
+		return { text: rendered, cursorOffset: null };
+	}
+
+	const beforeCursor = rendered.slice(0, cursorIndex);
+	const beforeLines = beforeCursor.split("\n");
+	const lineOffset = beforeLines.length - 1;
+	const chOffset = (beforeLines[beforeLines.length - 1] ?? "").length;
+
+	return {
+		text: rendered.split(cursorToken).join(""),
+		cursorOffset: { line: lineOffset, ch: chOffset },
+	};
+}
 
 // Campaign Header Modal and related types
 export interface CampaignHeaderData {
@@ -310,68 +342,66 @@ notes:
 	/**
 	 * Detect the next session number by scanning for existing sessions
 	 */
-	static getNextSessionNumber(editor: Editor): number {
+	static getNextSessionNumber(editor: Editor, settings?: LonelogSettings): number {
 		const content = editor.getValue();
-		const sessionRegex = /^## Session (\d+)/gm;
+		const lines = content.split("\n");
+		const options = settings ? getParserOptions(settings) : undefined;
 		let maxSession = 0;
-		let match;
+		let sessionCount = 0;
 
-		while ((match = sessionRegex.exec(content)) !== null) {
-			if (match[1]) {
-				const sessionNum = parseInt(match[1]);
-				if (sessionNum > maxSession) {
-					maxSession = sessionNum;
-				}
+		for (const line of lines) {
+			const header = parseSessionHeaderLine(line, options);
+			if (!header) continue;
+			sessionCount++;
+			if (header.number !== undefined && header.number > maxSession) {
+				maxSession = header.number;
 			}
 		}
 
-		return maxSession + 1;
+		return Math.max(maxSession, sessionCount) + 1;
 	}
 
 	/**
 	 * Insert session header with auto-numbering and date
 	 */
-	static insertSessionHeader(editor: Editor): void {
-		const sessionNum = this.getNextSessionNumber(editor);
-		const today = new Date().toISOString().split("T")[0];
+	static insertSessionHeader(editor: Editor, settings?: LonelogSettings): void {
+		const sessionNum = this.getNextSessionNumber(editor, settings);
+		const today = new Date().toISOString().split("T")[0] ?? "";
+		const rawTemplate =
+			settings?.sessionHeaderTemplate && settings.sessionHeaderTemplate.trim().length > 0
+				? settings.sessionHeaderTemplate
+				: DEFAULT_SETTINGS.sessionHeaderTemplate;
 
-		const template = `## Session ${sessionNum}
-*Date: ${today} | Duration:  | Scenes: *
-
-**Recap:** 
-
-**Goals:** 
-
-`;
+		const { text, cursorOffset } = renderTemplateText(rawTemplate, {
+			number: String(sessionNum),
+			date: today,
+		});
 
 		const cursor = editor.getCursor();
-		editor.replaceSelection(template);
+		editor.replaceSelection(text);
 
-		// Position cursor at Duration field
-		// After insertion, cursor is at end of inserted text
-		// We need to go back to the Duration field
-		const durationLineOffset = 1; // Second line of template
-		const durationText = `*Date: ${today} | Duration: `;
-		const durationPos = durationText.length;
-
-		editor.setCursor({
-			line: cursor.line + durationLineOffset,
-			ch: durationPos,
-		});
+		if (cursorOffset) {
+			editor.setCursor({
+				line: cursor.line + cursorOffset.line,
+				ch: cursorOffset.line === 0 ? cursor.ch + cursorOffset.ch : cursorOffset.ch,
+			});
+		}
 	}
 
 	/**
 	 * Detect the next scene number in the current session
 	 */
-	static getNextSceneNumber(editor: Editor): string {
+	static getNextSceneNumber(editor: Editor, settings?: LonelogSettings): string {
 		const content = editor.getValue();
 		const cursor = editor.getCursor();
 		const lines = content.split("\n");
+		const options = settings ? getParserOptions(settings) : undefined;
 
 		// Find the most recent session header before cursor
 		let currentSessionLine = -1;
 		for (let i = cursor.line; i >= 0; i--) {
-			if (lines[i]?.startsWith("## Session ")) {
+			const line = lines[i];
+			if (line && parseSessionHeaderLine(line, options)) {
 				currentSessionLine = i;
 				break;
 			}
@@ -379,15 +409,19 @@ notes:
 
 		// Look at the scene marker IMMEDIATELY before the cursor to detect current format
 		let lastSceneMarker = "";
-		const scenePattern = /^###\s+([A-Z\d.-]+)/;
+		let sceneCountInSession = 0;
 		for (let i = cursor.line; i >= 0; i--) {
 			// Stop if we hit a new session
 			if (i < currentSessionLine && currentSessionLine !== -1) break;
-			
-			const match = lines[i]?.match(scenePattern);
-			if (match && match[1]) {
-				lastSceneMarker = match[1];
-				break;
+
+			const line = lines[i];
+			if (!line) continue;
+			const parsedScene = parseSceneHeaderLine(line, options);
+			if (parsedScene) {
+				sceneCountInSession++;
+				if (!lastSceneMarker && parsedScene.number) {
+					lastSceneMarker = parsedScene.number;
+				}
 			}
 		}
 
@@ -416,10 +450,17 @@ notes:
 			return `S${parseInt(standardMatch[1]) + 1}`;
 		}
 
+		// Case D: Custom numbered scene (e.g., Escena 2 -> Escena 3)
+		const customNumMatch = lastSceneMarker.match(/^(.+?)\s+(\d+)$/);
+		if (customNumMatch && customNumMatch[2]) {
+			return `S${parseInt(customNumMatch[2], 10) + 1}`;
+		}
+
 		// Fallback: search whole session (original logic)
 		let nextSessionLine = lines.length;
 		for (let i = cursor.line + 1; i < lines.length; i++) {
-			if (lines[i]?.startsWith("## Session ")) {
+			const line = lines[i];
+			if (line && parseSessionHeaderLine(line, options)) {
 				nextSessionLine = i;
 				break;
 			}
@@ -437,22 +478,25 @@ notes:
 			}
 		}
 
-		return `S${lastScene + 1}`;
+		return `S${Math.max(lastScene, sceneCountInSession) + 1}`;
 	}
 
 	/**
 	 * Detect the return scene number (S3b -> S4)
 	 */
-	static getReturnFromFlashbackNumber(editor: Editor): string {
+	static getReturnFromFlashbackNumber(editor: Editor, settings?: LonelogSettings): string {
 		const content = editor.getValue();
 		const cursor = editor.getCursor();
 		const lines = content.split("\n");
+		const options = settings ? getParserOptions(settings) : undefined;
 
 		let lastSceneMarker = "";
 		for (let i = cursor.line; i >= 0; i--) {
-			const match = lines[i]?.match(/^###\s+([A-Z\d.-]+)/);
-			if (match && match[1]) {
-				lastSceneMarker = match[1];
+			const line = lines[i];
+			if (!line) continue;
+			const parsedScene = parseSceneHeaderLine(line, options);
+			if (parsedScene?.number) {
+				lastSceneMarker = parsedScene.number;
 				break;
 			}
 		}
@@ -464,7 +508,7 @@ notes:
 		}
 
 		// If not in a flashback, just do standard increment
-		return this.getNextSceneNumber(editor);
+		return this.getNextSceneNumber(editor, settings);
 	}
 
 	/**
@@ -474,34 +518,61 @@ notes:
 		app: App,
 		editor: Editor,
 		promptForContext: boolean,
-		isReturnFromFlashback: boolean = false
+		isReturnFromFlashback: boolean = false,
+		settings?: LonelogSettings
 	): void {
-		const sceneNum = isReturnFromFlashback 
-			? this.getReturnFromFlashbackNumber(editor) 
-			: this.getNextSceneNumber(editor);
+		const sceneNum =
+			settings?.autoIncrementScenes === false
+				? "S1"
+				: isReturnFromFlashback
+					? this.getReturnFromFlashbackNumber(editor, settings)
+					: this.getNextSceneNumber(editor, settings);
+		const today = new Date().toISOString().split("T")[0] ?? "";
+		const rawTemplate =
+			settings?.sceneMarkerTemplate && settings.sceneMarkerTemplate.trim().length > 0
+				? settings.sceneMarkerTemplate
+				: DEFAULT_SETTINGS.sceneMarkerTemplate;
+
+		const insertRendered = (contextValue: string, selectPlaceholder: boolean) => {
+			const { text, cursorOffset } = renderTemplateText(rawTemplate, {
+				number: sceneNum,
+				date: today,
+				context: contextValue,
+			});
+			const cursor = editor.getCursor();
+			editor.replaceSelection(text);
+
+			if (cursorOffset) {
+				editor.setCursor({
+					line: cursor.line + cursorOffset.line,
+					ch: cursorOffset.line === 0 ? cursor.ch + cursorOffset.ch : cursorOffset.ch,
+				});
+				return;
+			}
+
+			if (selectPlaceholder) {
+				const placeholderIndex = text.indexOf(contextValue);
+				if (placeholderIndex !== -1) {
+					const before = text.slice(0, placeholderIndex);
+					const beforeLines = before.split("\n");
+					const lineOffset = beforeLines.length - 1;
+					const chStart =
+						(beforeLines[beforeLines.length - 1] ?? "").length +
+						(lineOffset === 0 ? cursor.ch : 0);
+					editor.setSelection(
+						{ line: cursor.line + lineOffset, ch: chStart },
+						{ line: cursor.line + lineOffset, ch: chStart + contextValue.length }
+					);
+				}
+			}
+		};
 
 		if (promptForContext) {
 			new SceneContextModal(app, (context) => {
-				const template = `### ${sceneNum} *${context}*
-
-`;
-				editor.replaceSelection(template);
+				insertRendered(context, false);
 			}).open();
 		} else {
-			const template = `### ${sceneNum} *Scene context*
-
-`;
-			const cursor = editor.getCursor();
-			editor.replaceSelection(template);
-
-			// Select "Scene context" for easy replacement
-			const contextStart = `### ${sceneNum} *`.length;
-			const contextEnd = contextStart + "Scene context".length;
-
-			editor.setSelection(
-				{ line: cursor.line, ch: contextStart },
-				{ line: cursor.line, ch: contextEnd }
-			);
+			insertRendered("Scene context", true);
 		}
 	}
 

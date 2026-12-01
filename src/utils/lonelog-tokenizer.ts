@@ -3,6 +3,12 @@
  * Both rendering modes use this same tokenizer to ensure consistent highlighting.
  */
 
+import {
+	parseSceneHeaderLine,
+	parseSessionHeaderLine,
+	type ParserOptions,
+} from "./parser";
+
 // ---------------------------------------------------------------------------
 // Token types and patterns
 // ---------------------------------------------------------------------------
@@ -186,7 +192,7 @@ function buildLineTokens(lineText: string, lineType: TokenType | null, inlineTok
 	return tokens;
 }
 
-function tokenizeStandaloneLine(lineText: string): Token[] {
+function tokenizeStandaloneLine(lineText: string, options?: ParserOptions): Token[] {
 	const trimmed = String(lineText).trimStart();
 	let lineType: TokenType | null = null;
 
@@ -195,6 +201,14 @@ function tokenizeStandaloneLine(lineText: string): Token[] {
 		if (match) {
 			lineType = type;
 			break;
+		}
+	}
+
+	if (!lineType && options?.enableCustomSessionSceneRules) {
+		if (parseSessionHeaderLine(trimmed, options)) {
+			lineType = "header";
+		} else if (parseSceneHeaderLine(trimmed, options)) {
+			lineType = "scene";
 		}
 	}
 
@@ -229,11 +243,11 @@ function tokenizeStandaloneLine(lineText: string): Token[] {
  * 1. Line-start tokens (@, ?, d:, =>) - applied to whole line except...
  * 2. Inline tokens (-> and [...]) - override line color
  */
-export function tokenizeLine(lineText: string): Token[] {
-	return tokenizeStandaloneLine(lineText);
+export function tokenizeLine(lineText: string, options?: ParserOptions): Token[] {
+	return tokenizeStandaloneLine(lineText, options);
 }
 
-export function tokenizeLines(lines: string[]): Token[][] {
+export function tokenizeLines(lines: string[], options?: ParserOptions): Token[][] {
 	const tokenLines: Token[][] = [];
 	let multilineState: MultilineTagState | null = null;
 
@@ -269,7 +283,7 @@ export function tokenizeLines(lines: string[]): Token[][] {
 			const remainder = lineText.slice(closingIndex + 1);
 			if (remainder.length > 0) {
 				tokens.push(
-					...tokenizeStandaloneLine(remainder).map((token) => ({
+					...tokenizeStandaloneLine(remainder, options).map((token) => ({
 						...token,
 						start: token.start + closingIndex + 1,
 						end: token.end + closingIndex + 1,
@@ -289,7 +303,7 @@ export function tokenizeLines(lines: string[]): Token[][] {
 		if (openingIndex >= 0 && closingIndex === -1) {
 			const tokens: Token[] = [];
 			if (openingIndex > 0) {
-				tokens.push(...tokenizeStandaloneLine(lineText.slice(0, openingIndex)));
+				tokens.push(...tokenizeStandaloneLine(lineText.slice(0, openingIndex), options));
 			}
 
 			const tagType = getTagTokenType(lineText.slice(openingIndex));
@@ -304,7 +318,7 @@ export function tokenizeLines(lines: string[]): Token[][] {
 			continue;
 		}
 
-		tokenLines.push(tokenizeStandaloneLine(lineText));
+		tokenLines.push(tokenizeStandaloneLine(lineText, options));
 	}
 
 	return tokenLines;

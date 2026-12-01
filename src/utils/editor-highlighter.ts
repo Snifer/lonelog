@@ -12,7 +12,7 @@ import { DiceRoller } from "./dice-roller";
 import { CardRoller } from "./card-roller";
 import { TableResolver } from "./table-resolver";
 import { RollManager } from "./roll-manager";
-import { LonelogSettings } from "../settings";
+import { LonelogSettings, getParserOptions } from "../settings";
 
 function asString(value: unknown): string {
 	return typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : "";
@@ -216,7 +216,10 @@ function buildDecorations(view: EditorView, settings: LonelogSettings): Decorati
 				lines.push(doc.line(lineNum));
 			}
 
-			const tokenLines = tokenizeLines(lines.map((line) => line.text));
+			const tokenLines = tokenizeLines(
+				lines.map((line) => line.text),
+				getParserOptions(settings)
+			);
 			for (let index = 0; index < lines.length; index++) {
 				const line = lines[index]!;
 				const isBlock = allBlocks.some(b => line.from >= b.from && line.to <= b.to);
@@ -237,7 +240,10 @@ function buildDecorations(view: EditorView, settings: LonelogSettings): Decorati
 					lines.push(line);
 				}
 
-				const tokenLines = tokenizeLines(lines.map((line) => line.text));
+				const tokenLines = tokenizeLines(
+				lines.map((line) => line.text),
+				getParserOptions(settings)
+			);
 				for (let index = 0; index < lines.length; index++) {
 					processLineDecorations(lines[index]!, tokenLines[index] || [], decorations, settings, true);
 				}

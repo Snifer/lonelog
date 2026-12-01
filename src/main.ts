@@ -18,6 +18,7 @@ import { PartylogDashboardView, PARTYLOG_DASHBOARD_VIEW_TYPE } from "./ui/partyl
 import { lonelogBlockProcessor, lonelogGlobalProcessor } from "./utils/reading-highlighter";
 import { lonelogEditorPlugin } from "./utils/editor-highlighter";
 import { createLonelogApi, type LonelogApi } from "./api";
+import { NotationParser } from "./utils/parser";
 
 export default class LonelogPlugin extends Plugin {
 	settings: LonelogSettings;
@@ -68,15 +69,15 @@ export default class LonelogPlugin extends Plugin {
 		// Register views
 		this.registerView(
 			PROGRESS_VIEW_TYPE,
-			(leaf) => new ProgressTrackerView(leaf)
+			(leaf) => new ProgressTrackerView(leaf, this)
 		);
 		this.registerView(
 			THREAD_VIEW_TYPE,
-			(leaf) => new ThreadBrowserView(leaf)
+			(leaf) => new ThreadBrowserView(leaf, this)
 		);
 		this.registerView(
 			SCENE_NAV_TYPE,
-			(leaf) => new SceneNavigatorView(leaf)
+			(leaf) => new SceneNavigatorView(leaf, this)
 		);
 		this.registerView(
 			DASHBOARD_VIEW_TYPE,
@@ -84,15 +85,15 @@ export default class LonelogPlugin extends Plugin {
 		);
 		this.registerView(
 			COMBAT_VIEW_TYPE,
-			(leaf) => new CombatTrackerView(leaf)
+			(leaf) => new CombatTrackerView(leaf, this)
 		);
 		this.registerView(
 			DUNGEON_VIEW_TYPE,
-			(leaf) => new DungeonStatusView(leaf)
+			(leaf) => new DungeonStatusView(leaf, this)
 		);
 		this.registerView(
 			RESOURCE_VIEW_TYPE,
-			(leaf) => new ResourceStatusView(leaf)
+			(leaf) => new ResourceStatusView(leaf, this)
 		);
 		this.registerView(
 			PARTYLOG_DASHBOARD_VIEW_TYPE,
@@ -110,7 +111,7 @@ export default class LonelogPlugin extends Plugin {
 		this.app.workspace.detachLeavesOfType(PARTYLOG_DASHBOARD_VIEW_TYPE);
 
 		// Register auto-completion
-		this.autoComplete = new LonelogAutoComplete(this.app);
+		this.autoComplete = new LonelogAutoComplete(this.app, this);
 		this.registerEditorSuggest(this.autoComplete);
 
 		// Add Ribbon Icon for View Selector
@@ -193,6 +194,8 @@ export default class LonelogPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+		NotationParser.clearCache();
+		this.autoComplete?.invalidateCache();
 		this.apiInternal.emitSettingsChanged();
 	}
 
@@ -424,7 +427,7 @@ export default class LonelogPlugin extends Plugin {
 			id: "insert-session-header",
 			name: t("commands.insert-session-header"),
 			editorCallback: (editor) => {
-				TemplateCommands.insertSessionHeader(editor);
+				TemplateCommands.insertSessionHeader(editor, this.settings);
 			},
 		});
 
@@ -435,7 +438,9 @@ export default class LonelogPlugin extends Plugin {
 				TemplateCommands.insertSceneMarker(
 					this.app,
 					editor,
-					this.settings.promptForSceneContext
+					this.settings.promptForSceneContext,
+					false,
+					this.settings
 				);
 			},
 		});
@@ -448,7 +453,8 @@ export default class LonelogPlugin extends Plugin {
 					this.app,
 					editor,
 					this.settings.promptForSceneContext,
-					true
+					true,
+					this.settings
 				);
 			},
 		});

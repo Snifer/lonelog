@@ -2039,6 +2039,112 @@ If your plugin does not need CSS, delete this file.
 	font-weight: 700;
 }
 
+.lonelog-advanced-notice {
+	margin-bottom: 24px;
+	padding: 14px 16px;
+	border-radius: 14px;
+	border: 1px solid color-mix(in srgb, var(--color-orange, #d97706) 35%, var(--background-modifier-border));
+	background: color-mix(in srgb, var(--color-orange, #d97706) 8%, var(--background-secondary));
+}
+
+.lonelog-advanced-notice-header {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 10px;
+	margin-bottom: 8px;
+}
+
+.lonelog-advanced-notice-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	background: color-mix(in srgb, var(--color-orange, #d97706) 18%, var(--background-primary));
+	color: var(--color-orange, #d97706);
+}
+
+.lonelog-advanced-notice-title {
+	font-size: 14px;
+	font-weight: 700;
+	color: var(--text-normal);
+}
+
+.lonelog-advanced-notice-desc {
+	margin: 0 0 10px;
+	font-size: 13px;
+	line-height: 1.5;
+	color: var(--text-muted);
+}
+
+.lonelog-advanced-details {
+	border-top: 1px solid var(--background-modifier-border);
+	padding-top: 10px;
+	font-size: 13px;
+}
+
+.lonelog-advanced-details summary {
+	cursor: pointer;
+	font-weight: 600;
+	color: var(--text-normal);
+}
+
+.lonelog-advanced-changes-list {
+	margin: 8px 0 0;
+	padding-left: 18px;
+	color: var(--text-muted);
+	line-height: 1.5;
+}
+
+.lonelog-advanced-changes-list li + li {
+	margin-top: 4px;
+}
+
+.ll-archived-details {
+	margin-top: 12px;
+	padding: 8px 10px;
+	border-radius: 10px;
+	border: 1px dashed var(--background-modifier-border);
+	background: color-mix(in srgb, var(--background-secondary) 60%, transparent);
+}
+
+.ll-archived-summary {
+	cursor: pointer;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--text-muted);
+	user-select: none;
+}
+
+.ll-archived-details[open] .ll-archived-summary {
+	margin-bottom: 8px;
+}
+
+.ll-entity-card.is-archived,
+.ll-entity-item.is-archived,
+.lonelog-thread-item.is-archived,
+.lonelog-suggestion.is-archived {
+	opacity: 0.65;
+}
+
+.ll-scene-date {
+	margin-left: auto;
+	font-size: 11px;
+	color: var(--text-muted);
+	font-family: var(--font-monospace);
+}
+
+.lonelog-template-textarea {
+	width: 100%;
+	min-width: 240px;
+	font-family: var(--font-monospace);
+	font-size: 12px;
+}
+
 /* Reduced boldness overrides */
 .ll-reduced-boldness .ll-action,
 .ll-reduced-boldness .ll-ed-action,

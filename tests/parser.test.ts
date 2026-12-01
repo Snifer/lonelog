@@ -1,4 +1,4 @@
-import { NotationParser } from '../src/utils/parser';
+import { NotationParser, partitionArchivedEntities } from '../src/utils/parser';
 
 describe('NotationParser', () => {
 	beforeEach(() => {
@@ -403,5 +403,126 @@ describe('NotationParser', () => {
 	    expect(item?.quantity).toBe('1');
 	    expect(item?.slotParent).toBe('Slot 2');
 	    expect(item?.properties).toContain('cracked');
+	});
+
+	test('separates cached parse results by ParserOptions', () => {
+		const content = '## Session 1\n[N:Garrick|dead]';
+		const defaultResult = NotationParser.parse(content);
+		const disabledOptionsResult = NotationParser.parse(content, {
+			enableNpcArchiving: false,
+			npcArchiveTags: 'dead',
+		});
+		const optionsResult = NotationParser.parse(content, {
+			enableNpcArchiving: true,
+			npcArchiveTags: 'dead',
+		});
+		const sameOptionsResult = NotationParser.parse(content, {
+			enableNpcArchiving: true,
+			npcArchiveTags: 'dead',
+		});
+
+		expect(disabledOptionsResult).toBe(defaultResult);
+		expect(optionsResult).not.toBe(defaultResult);
+		expect(sameOptionsResult).toBe(optionsResult);
+	});
+
+	test('getCombatEncounterAtLine resolves enclosing closed and unclosed encounters', () => {
+		const content = [
+			'[COMBAT]',
+			'[F:Goblin 1|HP 6]',
+			'[/COMBAT]',
+			'',
+			'[COMBAT]',
+			'[F:Orc 1|HP 10]',
+		].join('\n');
+		const parsed = NotationParser.parse(content);
+
+		expect(NotationParser.getCombatEncounterAtLine(parsed.combat, 1)?.id).toBe('combat-0');
+		expect(NotationParser.getCombatEncounterAtLine(parsed.combat, 3)).toBeNull();
+		expect(NotationParser.getCombatEncounterAtLine(parsed.combat, 5)?.id).toBe('combat-4');
+	});
+
+	test('marks NPCs as archived only when enableNpcArchiving is enabled and respects tag updates', () => {
+		const content = [
+			'[N:Garrick|retainer|alive]',
+			'[N:Lyra|retainer|Dead]',
+			'[N:Vorn|retainer|dead]',
+			'[N:Garrick|alive->dead]',
+			'[N:Vorn|-dead]',
+			'[N:Sera|retired]',
+		].join('\n');
+
+		const standard = NotationParser.parse(content);
+		expect(standard.npcs.get('Garrick')?.archived).toBeUndefined();
+		expect(standard.npcs.get('Lyra')?.archived).toBeUndefined();
+
+		const archivedResult = NotationParser.parse(content, {
+			enableNpcArchiving: true,
+			npcArchiveTags: 'dead, archived, retired',
+		});
+		expect(archivedResult.npcs.get('Garrick')?.archived).toBe(true);
+		expect(archivedResult.npcs.get('Lyra')?.archived).toBe(true);
+		expect(archivedResult.npcs.get('Sera')?.archived).toBe(true);
+		expect(archivedResult.npcs.get('Vorn')?.archived).toBeUndefined();
+
+		const partitioned = partitionArchivedEntities(archivedResult.npcs);
+		expect(partitioned.active.map((npc) => npc.name)).toEqual(['Vorn']);
+		expect(partitioned.archived.map((npc) => npc.name)).toEqual(['Garrick', 'Lyra', 'Sera']);
+	});
+
+	test('supports lowercase flashback scene IDs without custom rules and avoids plain subheadings', () => {
+		const content = [
+			'## Session 1',
+			'*Date: 2026-11-28 | Duration: 1h | Scenes: 2*',
+			'### S1a *Flashback* 2026-11-28',
+			'### Notes about town',
+		].join('\n');
+
+		const result = NotationParser.parse(content);
+		expect(result.sessions).toHaveLength(1);
+		expect(result.sessions[0]?.date).toBe('2026-11-28');
+		expect(result.sessions[0]?.scenes).toHaveLength(1);
+		expect(result.sessions[0]?.scenes[0]?.number).toBe('S1a');
+		expect(result.sessions[0]?.scenes[0]?.date).toBeUndefined();
+	});
+
+	test('parses custom session/scene headers, hashtags, and scene dates when enabled', () => {
+		const content = [
+			'## Sesión 1 — 2026-11-28',
+			'',
+			'### S1a *Prólogo en la taberna* 2026-11-28',
+			'@ Preguntar al posadero por el mapa',
+			'',
+			'### Escena 2 (2026-11-30) *Viaje al pantano*',
+			'@ Cruzar el vado antes del anochecer',
+			'',
+			'## 2026-12-01 #session',
+			'### S3 *Entrada a las ruinas*',
+		].join('\n');
+
+		const standard = NotationParser.parse(content);
+		expect(standard.sessions).toHaveLength(0);
+
+		const custom = NotationParser.parse(content, {
+			enableCustomSessionSceneRules: true,
+			customSessionPattern: 'Session, Sesión, #session',
+			customScenePattern: 'Scene, Escena, #scene',
+			parseSceneDates: true,
+		});
+
+		expect(custom.sessions).toHaveLength(2);
+		expect(custom.sessions[0]?.number).toBe(1);
+		expect(custom.sessions[0]?.title).toBe('Sesión 1');
+		expect(custom.sessions[0]?.date).toBe('2026-11-28');
+		expect(custom.sessions[0]?.scenes).toEqual([
+			{ number: 'S1a', context: 'Prólogo en la taberna', line: 2, date: '2026-11-28' },
+			{ number: 'Escena 2', context: 'Viaje al pantano', line: 5, date: '2026-11-30' },
+		]);
+
+		expect(custom.sessions[1]?.number).toBe(2);
+		expect(custom.sessions[1]?.date).toBe('2026-12-01');
+		expect(custom.sessions[1]?.scenes).toEqual([
+			{ number: 'S3', context: 'Entrada a las ruinas', line: 9, date: undefined },
+		]);
 	});
 });

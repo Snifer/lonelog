@@ -10,7 +10,10 @@ import {
 	ParsedElements,
 	ParsedThread,
 	ParsedEntity,
+	partitionArchivedEntities,
 } from "../utils/parser";
+import { getParserOptions, subscribeToSettingsChange } from "../settings";
+import type LonelogPlugin from "../main";
 
 export const THREAD_VIEW_TYPE = "lonelog-thread-view";
 
@@ -18,9 +21,11 @@ export class ThreadBrowserView extends ItemView {
 	private parsedElements: ParsedElements | null = null;
 	private currentFile: TFile | null = null;
 	private lastRefreshId: number = 0;
+	private plugin?: LonelogPlugin;
 
-	constructor(leaf: WorkspaceLeaf) {
+	constructor(leaf: WorkspaceLeaf, plugin?: LonelogPlugin) {
 		super(leaf);
+		this.plugin = plugin;
 	}
 
 	getViewType(): string {
@@ -55,6 +60,10 @@ export class ThreadBrowserView extends ItemView {
 			})
 		);
 
+		subscribeToSettingsChange(this, this.plugin, () => {
+			void this.refresh();
+		});
+
 		void this.refresh();
 		return Promise.resolve();
 	}
@@ -82,7 +91,8 @@ export class ThreadBrowserView extends ItemView {
 		// If a new refresh has started, don't proceed with this one
 		if (refreshId !== this.lastRefreshId) return;
 
-		this.parsedElements = NotationParser.parse(content);
+		const options = this.plugin ? getParserOptions(this.plugin.settings) : undefined;
+		this.parsedElements = NotationParser.parse(content, options);
 
 		// Render header
 		const header = container.createDiv({
@@ -90,8 +100,16 @@ export class ThreadBrowserView extends ItemView {
 		});
 		header.createEl("h4", { text: t("views.story-header") });
 
+		const hideArchived =
+			Boolean(this.plugin?.settings.enableNpcArchiving) &&
+			this.plugin?.settings.npcArchiveDisplayMode === "hide";
+		const { active: activeNpcs, archived: archivedNpcs } = partitionArchivedEntities(
+			this.parsedElements.npcs
+		);
+		const visibleNpcCount = activeNpcs.length + (hideArchived ? 0 : archivedNpcs.length);
+
 		const totalCount =
-			this.parsedElements.npcs.size +
+			visibleNpcCount +
 			this.parsedElements.locations.size +
 			this.parsedElements.threads.size +
 			this.parsedElements.pcs.size;
@@ -115,8 +133,8 @@ export class ThreadBrowserView extends ItemView {
 			this.renderPCSection(container, this.parsedElements.pcs);
 		}
 
-		if (this.parsedElements.npcs.size > 0) {
-			this.renderNPCSection(container, this.parsedElements.npcs);
+		if (visibleNpcCount > 0) {
+			this.renderNPCSection(container, this.parsedElements.npcs, hideArchived);
 		}
 
 		if (this.parsedElements.locations.size > 0) {
@@ -162,8 +180,13 @@ export class ThreadBrowserView extends ItemView {
 
 	private renderNPCSection(
 		container: HTMLElement,
-		npcs: Map<string, ParsedEntity>
+		npcs: Map<string, ParsedEntity>,
+		hideArchived = false
 	): void {
+		const { active, archived } = partitionArchivedEntities(npcs);
+		const showArchived = archived.length > 0 && !hideArchived;
+		if (active.length === 0 && !showArchived) return;
+
 		const section = container.createDiv({
 			cls: "lonelog-thread-section",
 		});
@@ -173,17 +196,34 @@ export class ThreadBrowserView extends ItemView {
 		});
 		sectionHeader.createEl("h5", { text: t("views.npcs") });
 		sectionHeader.createSpan({
-			text: `${npcs.size}`,
+			text: `${active.length}`,
 			cls: "lonelog-section-count",
 		});
 
-		const list = section.createDiv({ cls: "lonelog-thread-list" });
+		if (active.length > 0) {
+			const list = section.createDiv({ cls: "lonelog-thread-list" });
+			active
+				.sort((a, b) => a.name.localeCompare(b.name))
+				.forEach((npc) => {
+					this.renderEntityItem(list, npc.name, npc.tags, npc.mentions);
+				});
+		} else {
+			section.createDiv({ text: t("views.no-active-npcs"), cls: "lonelog-empty-state" });
+		}
 
-		Array.from(npcs.values())
-			.sort((a, b) => a.name.localeCompare(b.name))
-			.forEach((npc) => {
-				this.renderEntityItem(list, npc.name, npc.tags, npc.mentions);
+		if (showArchived) {
+			const details = section.createEl("details", { cls: "ll-archived-details" });
+			details.createEl("summary", {
+				text: `${t("views.archived-npcs")} (${archived.length})`,
+				cls: "ll-archived-summary",
 			});
+			const archivedList = details.createDiv({ cls: "lonelog-thread-list" });
+			archived
+				.sort((a, b) => a.name.localeCompare(b.name))
+				.forEach((npc) => {
+					this.renderEntityItem(archivedList, npc.name, npc.tags, npc.mentions, true);
+				});
+		}
 	}
 
 	private renderLocationSection(
@@ -252,10 +292,11 @@ export class ThreadBrowserView extends ItemView {
 		container: HTMLElement,
 		name: string,
 		tags: string[],
-		mentions: number[]
+		mentions: number[],
+		isArchived = false
 	): void {
 		const item = container.createDiv({
-			cls: "lonelog-thread-item",
+			cls: isArchived ? "lonelog-thread-item is-archived" : "lonelog-thread-item",
 		});
 
 		const nameRow = item.createDiv({
@@ -317,7 +358,13 @@ export class ThreadBrowserView extends ItemView {
 			});
 		};
 
-		elements.npcs.forEach((val, key) => addTags(val.tags, key, "npc"));
+		const hideArchived =
+			Boolean(this.plugin?.settings.enableNpcArchiving) &&
+			this.plugin?.settings.npcArchiveDisplayMode === "hide";
+		elements.npcs.forEach((val, key) => {
+			if (hideArchived && val.archived) return;
+			addTags(val.tags, key, "npc");
+		});
 		elements.locations.forEach((val, key) => addTags(val.tags, key, "location"));
 		elements.pcs.forEach((val, key) => addTags(val.tags, key, "pc"));
 
